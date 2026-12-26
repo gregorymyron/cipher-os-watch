@@ -1,0 +1,548 @@
+#include "services/audio_engine.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "media_io.h"
+
+namespace cipher {
+
+namespace {
+
+constexpr char TAG[] = "AUDIO_ENG";
+constexpr uint32_t VOICE_RATE = 24000; // Matches verified Waveshare media_audio_init_voice_24k()
+constexpr uint8_t TDM_CH = 4;
+constexpr uint16_t TDM_ALL_SLOTS = (1U << 0) | (1U << 1) | (1U << 2) | (1U << 3);
+constexpr uint16_t FRONT_MICS_MASK = (1U << 0) | (1U << 1);
+constexpr int FFT_N = 256;
+constexpr size_t MAX_VOICE_SAMPLES = 16000 * 14; // 14s @ 16kHz = 448KB in PSRAM
+
+struct __attribute__((packed)) WavHeader {
+    char riff[4];
+    uint32_t chunk_size;
+    char wave[4];
+    char fmt[4];
+    uint32_t fmt_size;
+    uint16_t audio_format;
+    uint16_t num_channels;
+    uint32_t sample_rate;
+    uint32_t byte_rate;
+    uint16_t block_align;
+    uint16_t bits_per_sample;
+    char data[4];
+    uint32_t data_size;
+};
+
+void fillWavHeader(WavHeader &h, uint32_t sample_rate, uint16_t channels, uint32_t data_bytes)
+{
+    std::memcpy(h.riff, "RIFF", 4);
+    h.chunk_size = 36 + data_bytes;
+    std::memcpy(h.wave, "WAVE", 4);
+    std::memcpy(h.fmt, "fmt ", 4);
+    h.fmt_size = 16;
+    h.audio_format = 1;
+    h.num_channels = channels;
+    h.sample_rate = sample_rate;
+    h.bits_per_sample = 16;
+    h.block_align = channels * 2;
+    h.byte_rate = sample_rate * h.block_align;
+    std::memcpy(h.data, "data", 4);
+    h.data_size = data_bytes;
+}
+
+// Fast in-place Radix-2 Cooley-Tukey FFT (N must be power of 2)
+void fftRadix2(float *re, float *im, int n)
+{
+    for (int i = 1, j = 0; i < n; ++i) {
+        int bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            std::swap(re[i], re[j]);
+            std::swap(im[i], im[j]);
+        }
+    }
+    for (int len = 2; len <= n; len <<= 1) {
+        float ang = -2.0f * 3.14159265f / static_cast<float>(len);
+        float wlen_re = std::cos(ang);
+        float wlen_im = std::sin(ang);
+        for (int i = 0; i < n; i += len) {
+            float w_re = 1.0f, w_im = 0.0f;
+            for (int j = 0; j < len / 2; ++j) {
+                float u_re = re[i + j];
+                float u_im = im[i + j];
+                float v_re = re[i + j + len / 2] * w_re - im[i + j + len / 2] * w_im;
+                float v_im = re[i + j + len / 2] * w_im + im[i + j + len / 2] * w_re;
+                re[i + j] = u_re + v_re;
+                im[i + j] = u_im + v_im;
+                re[i + j + len / 2] = u_re - v_re;
+                im[i + j + len / 2] = u_im - v_im;
+                float nw_re = w_re * wlen_re - w_im * wlen_im;
+                w_im = w_re * wlen_im + w_im * wlen_re;
+                w_re = nw_re;
+            }
+        }
+    }
+}
+
+enum class CaptureMode { None, Spectrum, FileRec, VoiceBuf };
+
+SemaphoreHandle_t s_mux = nullptr;
+SemaphoreHandle_t s_codec_mux = nullptr;
+esp_codec_dev_handle_t s_play_dev = nullptr;
+esp_codec_dev_handle_t s_rec_dev = nullptr;
+
+std::atomic<bool> s_ready{false};
+std::atomic<int> s_volume{80};
+std::atomic<CaptureMode> s_mode{CaptureMode::None};
+std::atomic<bool> s_stop_req{false};
+std::atomic<TaskHandle_t> s_worker{nullptr};
+std::atomic<uint32_t> s_rec_ms{0};
+std::atomic<float> s_mic_level{0.0f};
+
+SpectrumSnapshot s_spec = {};
+std::string s_rec_path;
+
+int16_t *s_voice_buf = nullptr;
+std::atomic<size_t> s_voice_samples{0};
+
+void captureTaskEntry(void *arg)
+{
+    static_cast<AudioEngine *>(arg)->captureWorkerLoop();
+}
+
+} // namespace
+
+AudioEngine &AudioEngine::instance()
+{
+    static AudioEngine inst;
+    return inst;
+}
+
+esp_err_t AudioEngine::init()
+{
+    if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (!s_codec_mux) s_codec_mux = xSemaphoreCreateMutex();
+    if (s_ready.load()) return ESP_OK;
+
+    esp_err_t err = media_audio_init_voice_24k();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "media_audio_init_voice_24k failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_play_dev = media_audio_codec_speaker_init();
+    s_rec_dev  = media_audio_codec_microphone_init();
+    if (!s_play_dev || !s_rec_dev) {
+        ESP_LOGE(TAG, "Codec device init failed");
+        media_audio_deinit();
+        return ESP_FAIL;
+    }
+
+    s_ready.store(true);
+    ESP_LOGI(TAG, "ES8311 + ES7210 audio engine ready");
+    return ESP_OK;
+}
+
+bool AudioEngine::isReady() const { return s_ready.load(); }
+
+void AudioEngine::setVolume(int percent)
+{
+    percent = std::clamp(percent, 0, 100);
+    s_volume.store(percent);
+    if (s_play_dev) {
+        xSemaphoreTake(s_codec_mux, portMAX_DELAY);
+        esp_codec_dev_set_out_vol(s_play_dev, percent);
+        xSemaphoreGive(s_codec_mux);
+    }
+}
+
+int AudioEngine::getVolume() const { return s_volume.load(); }
+
+esp_err_t AudioEngine::openDuplex(uint32_t rate)
+{
+    if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
+    closeDuplex();
+
+    esp_codec_dev_sample_info_t out_fs = {};
+    out_fs.sample_rate = rate;
+    out_fs.channel = 2;
+    out_fs.bits_per_sample = 16;
+
+    esp_codec_dev_sample_info_t in_fs = {};
+    in_fs.sample_rate = rate;
+    in_fs.channel = TDM_CH;
+    in_fs.channel_mask = TDM_ALL_SLOTS;
+    in_fs.bits_per_sample = 16;
+
+    esp_err_t ret = esp_codec_dev_open(s_play_dev, &out_fs);
+    if (ret == ESP_OK) {
+        esp_codec_dev_set_out_mute(s_play_dev, false);
+        esp_codec_dev_set_out_vol(s_play_dev, s_volume.load());
+        ret = esp_codec_dev_open(s_rec_dev, &in_fs);
+        if (ret == ESP_OK) {
+            esp_codec_dev_set_in_channel_gain(s_rec_dev, FRONT_MICS_MASK, 24.0f);
+        }
+    }
+    return ret;
+}
+
+void AudioEngine::closeDuplex()
+{
+    if (s_rec_dev) esp_codec_dev_close(s_rec_dev);
+    if (s_play_dev) esp_codec_dev_close(s_play_dev);
+}
+
+static void stopExistingWorker()
+{
+    if (s_worker.load() != nullptr) {
+        s_stop_req.store(true);
+        for (int i = 0; i < 60 && s_worker.load() != nullptr; ++i) {
+            vTaskDelay(pdMS_TO_TICKS(15));
+        }
+    }
+    s_stop_req.store(false);
+    s_mode.store(CaptureMode::None);
+}
+
+esp_err_t AudioEngine::startSpectrum()
+{
+    if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
+    stopExistingWorker();
+    s_mode.store(CaptureMode::Spectrum);
+    TaskHandle_t h = nullptr;
+    xTaskCreatePinnedToCore(captureTaskEntry, "aud_spec", 6144, this, 4, &h, 1);
+    s_worker.store(h);
+    return ESP_OK;
+}
+
+void AudioEngine::stopSpectrum()
+{
+    if (s_mode.load() == CaptureMode::Spectrum) {
+        stopExistingWorker();
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_spec.active = false;
+        xSemaphoreGive(s_mux);
+    }
+}
+
+SpectrumSnapshot AudioEngine::getSpectrum() const
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    SpectrumSnapshot copy = s_spec;
+    xSemaphoreGive(s_mux);
+    return copy;
+}
+
+esp_err_t AudioEngine::startRecordingToFile(const std::string &path)
+{
+    if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
+    stopExistingWorker();
+    s_rec_path = path;
+    s_rec_ms.store(0);
+    s_mode.store(CaptureMode::FileRec);
+    TaskHandle_t h = nullptr;
+    xTaskCreatePinnedToCore(captureTaskEntry, "aud_rec", 6144, this, 4, &h, 1);
+    s_worker.store(h);
+    return ESP_OK;
+}
+
+esp_err_t AudioEngine::stopRecordingToFile()
+{
+    if (s_mode.load() == CaptureMode::FileRec) {
+        stopExistingWorker();
+    }
+    return ESP_OK;
+}
+
+bool AudioEngine::isRecordingToFile() const { return s_mode.load() == CaptureMode::FileRec; }
+uint32_t AudioEngine::getRecordedMs() const { return s_rec_ms.load(); }
+float AudioEngine::getLiveMicLevel() const { return s_mic_level.load(); }
+
+esp_err_t AudioEngine::startVoiceCapture()
+{
+    if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
+    stopExistingWorker();
+    if (!s_voice_buf) {
+        s_voice_buf = static_cast<int16_t *>(heap_caps_malloc(
+            MAX_VOICE_SAMPLES * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    if (!s_voice_buf) return ESP_ERR_NO_MEM;
+    s_voice_samples.store(0);
+    s_rec_ms.store(0);
+    s_mode.store(CaptureMode::VoiceBuf);
+    TaskHandle_t h = nullptr;
+    xTaskCreatePinnedToCore(captureTaskEntry, "aud_voice", 6144, this, 4, &h, 1);
+    s_worker.store(h);
+    return ESP_OK;
+}
+
+std::vector<uint8_t> AudioEngine::stopVoiceCaptureAsWav()
+{
+    if (s_mode.load() == CaptureMode::VoiceBuf) {
+        stopExistingWorker();
+    }
+    std::vector<uint8_t> wav;
+    size_t n = s_voice_samples.load();
+    if (!s_voice_buf || n < 800) return wav;
+
+    uint32_t data_bytes = static_cast<uint32_t>(n * sizeof(int16_t));
+    WavHeader hdr = {};
+    fillWavHeader(hdr, 16000, 1, data_bytes);
+    wav.resize(sizeof(WavHeader) + data_bytes);
+    std::memcpy(wav.data(), &hdr, sizeof(WavHeader));
+    std::memcpy(wav.data() + sizeof(WavHeader), s_voice_buf, data_bytes);
+    return wav;
+}
+
+bool AudioEngine::isVoiceCapturing() const { return s_mode.load() == CaptureMode::VoiceBuf; }
+
+void AudioEngine::captureWorkerLoop()
+{
+    CaptureMode mode = s_mode.load();
+    xSemaphoreTake(s_codec_mux, portMAX_DELAY);
+    esp_err_t err = openDuplex(VOICE_RATE);
+    if (err != ESP_OK) {
+        xSemaphoreGive(s_codec_mux);
+        s_mode.store(CaptureMode::None);
+        s_worker.store(nullptr);
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    auto *raw = static_cast<int16_t *>(heap_caps_malloc(FFT_N * TDM_CH * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    float *re = static_cast<float *>(heap_caps_malloc(FFT_N * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    float *im = static_cast<float *>(heap_caps_malloc(FFT_N * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    float *win = static_cast<float *>(heap_caps_malloc(FFT_N * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+
+    for (int i = 0; i < FFT_N; ++i) {
+        win[i] = 0.5f * (1.0f - std::cos(2.0f * 3.14159265f * i / (FFT_N - 1)));
+    }
+
+    FILE *wav_f = nullptr;
+    uint32_t wav_data_bytes = 0;
+    if (mode == CaptureMode::FileRec) {
+        wav_f = std::fopen(s_rec_path.c_str(), "wb");
+        if (wav_f) {
+            WavHeader empty = {};
+            std::fwrite(&empty, sizeof(empty), 1, wav_f);
+        }
+    }
+
+    int64_t t_start = esp_timer_get_time();
+    uint32_t decimate_acc = 0; // 24kHz -> 16kHz (keep 2 of every 3 samples)
+
+    while (!s_stop_req.load() && raw && re && im && win) {
+        if (esp_codec_dev_read(s_rec_dev, raw, FFT_N * TDM_CH * sizeof(int16_t)) != ESP_CODEC_DEV_OK) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+
+        // Extract dual front mics from verified TDM slots 0 and 2
+        double rms_sum = 0.0;
+        int16_t mono_frame[FFT_N];
+        for (int i = 0; i < FFT_N; ++i) {
+            int32_t m = (static_cast<int32_t>(raw[i * TDM_CH + 0]) + static_cast<int32_t>(raw[i * TDM_CH + 2])) / 2;
+            mono_frame[i] = static_cast<int16_t>(m);
+            float f = static_cast<float>(m) / 32768.0f;
+            rms_sum += f * f;
+            re[i] = f * win[i];
+            im[i] = 0.0f;
+        }
+
+        float rms = static_cast<float>(std::sqrt(rms_sum / FFT_N));
+        float db = 20.0f * std::log10(rms + 1e-6f);
+        s_mic_level.store(std::clamp((db + 60.0f) / 55.0f, 0.0f, 1.0f));
+        s_rec_ms.store(static_cast<uint32_t>((esp_timer_get_time() - t_start) / 1000LL));
+
+        if (mode == CaptureMode::Spectrum) {
+            fftRadix2(re, im, FFT_N);
+            int max_bin = 1;
+            float max_mag = 0.0f;
+            float mags[FFT_N / 2];
+            for (int k = 1; k < FFT_N / 2; ++k) {
+                float mag = std::sqrt(re[k] * re[k] + im[k] * im[k]) / (FFT_N * 0.5f);
+                mags[k] = mag;
+                if (mag > max_mag) { max_mag = mag; max_bin = k; }
+            }
+
+            xSemaphoreTake(s_mux, portMAX_DELAY);
+            s_spec.active = true;
+            s_spec.spl_db = db;
+            s_spec.dominant_hz = static_cast<float>(max_bin) * (static_cast<float>(VOICE_RATE) / FFT_N);
+            for (int b = 0; b < SpectrumSnapshot::BANDS; ++b) {
+                int k0 = 1 + (b * ((FFT_N / 2) - 2)) / SpectrumSnapshot::BANDS;
+                int k1 = std::max(k0 + 1, 1 + ((b + 1) * ((FFT_N / 2) - 2)) / SpectrumSnapshot::BANDS);
+                float peak_m = 0.0f;
+                for (int k = k0; k < k1 && k < FFT_N / 2; ++k) {
+                    if (mags[k] > peak_m) peak_m = mags[k];
+                }
+                float b_db = 20.0f * std::log10(peak_m + 1e-6f);
+                float norm = std::clamp((b_db + 72.0f) / 62.0f, 0.0f, 1.0f);
+                s_spec.bands_norm[b] = s_spec.bands_norm[b] * 0.35f + norm * 0.65f;
+                if (s_spec.bands_norm[b] > s_spec.peaks_norm[b]) {
+                    s_spec.peaks_norm[b] = s_spec.bands_norm[b];
+                } else {
+                    s_spec.peaks_norm[b] = std::max(0.0f, s_spec.peaks_norm[b] - 0.025f);
+                }
+            }
+            xSemaphoreGive(s_mux);
+        } else if (mode == CaptureMode::FileRec && wav_f) {
+            std::fwrite(mono_frame, sizeof(int16_t), FFT_N, wav_f);
+            wav_data_bytes += FFT_N * sizeof(int16_t);
+        } else if (mode == CaptureMode::VoiceBuf && s_voice_buf) {
+            size_t idx = s_voice_samples.load();
+            for (int i = 0; i < FFT_N && idx < MAX_VOICE_SAMPLES; ++i) {
+                // Simple 3:2 decimation 24kHz -> 16kHz
+                if ((decimate_acc++ % 3) != 2) {
+                    s_voice_buf[idx++] = mono_frame[i];
+                }
+            }
+            s_voice_samples.store(idx);
+            if (idx >= MAX_VOICE_SAMPLES) break;
+        }
+    }
+
+    if (wav_f) {
+        WavHeader hdr = {};
+        fillWavHeader(hdr, VOICE_RATE, 1, wav_data_bytes);
+        std::fseek(wav_f, 0, SEEK_SET);
+        std::fwrite(&hdr, sizeof(hdr), 1, wav_f);
+        std::fclose(wav_f);
+    }
+
+    if (raw) free(raw);
+    if (re) free(re);
+    if (im) free(im);
+    if (win) free(win);
+
+    closeDuplex();
+    xSemaphoreGive(s_codec_mux);
+
+    s_mode.store(CaptureMode::None);
+    s_worker.store(nullptr);
+    vTaskDelete(nullptr);
+}
+
+esp_err_t AudioEngine::playPcm16Mono(const int16_t *samples, size_t count, uint32_t sample_rate)
+{
+    if (!s_ready.load() || !samples || count == 0) return ESP_ERR_INVALID_ARG;
+    stopExistingWorker();
+
+    xSemaphoreTake(s_codec_mux, portMAX_DELAY);
+    esp_err_t err = openDuplex(sample_rate);
+    if (err == ESP_OK) {
+        constexpr size_t CHUNK = 512;
+        int16_t stereo[CHUNK * 2];
+        size_t pos = 0;
+        while (pos < count) {
+            size_t n = std::min(CHUNK, count - pos);
+            for (size_t i = 0; i < n; ++i) {
+                stereo[i * 2] = samples[pos + i];
+                stereo[i * 2 + 1] = samples[pos + i];
+            }
+            esp_codec_dev_write(s_play_dev, stereo, n * 4);
+            pos += n;
+        }
+        vTaskDelay(pdMS_TO_TICKS(30));
+        closeDuplex();
+    }
+    xSemaphoreGive(s_codec_mux);
+    return err;
+}
+
+esp_err_t AudioEngine::playTone(float freq_hz, int duration_ms)
+{
+    if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
+    duration_ms = std::clamp(duration_ms, 20, 3000);
+    size_t n = static_cast<size_t>((VOICE_RATE * duration_ms) / 1000);
+    std::vector<int16_t> buf(n);
+    for (size_t i = 0; i < n; ++i) {
+        float env = 1.0f;
+        if (i < 120) env = static_cast<float>(i) / 120.0f;
+        else if (i + 120 > n) env = static_cast<float>(n - i) / 120.0f;
+        float s = std::sin(2.0f * 3.14159265f * freq_hz * static_cast<float>(i) / VOICE_RATE);
+        buf[i] = static_cast<int16_t>(s * env * 14000.0f);
+    }
+    return playPcm16Mono(buf.data(), buf.size(), VOICE_RATE);
+}
+
+esp_err_t AudioEngine::playChime(bool ascending)
+{
+    if (ascending) {
+        playTone(660.0f, 65);
+        return playTone(990.0f, 95);
+    } else {
+        playTone(880.0f, 65);
+        return playTone(520.0f, 95);
+    }
+}
+
+esp_err_t AudioEngine::playWavBuffer(const uint8_t *data, size_t len)
+{
+    if (!data || len < sizeof(WavHeader)) return ESP_ERR_INVALID_ARG;
+    if (std::memcmp(data, "RIFF", 4) != 0) {
+        // Assume raw 24kHz 16-bit mono PCM (OpenAI TTS default `pcm` format!)
+        return playPcm16Mono(reinterpret_cast<const int16_t *>(data), len / 2, 24000);
+    }
+    uint32_t rate = 24000;
+    uint16_t ch = 1;
+    size_t pos = 12;
+    while (pos + 8 <= len) {
+        uint32_t csz = 0;
+        std::memcpy(&csz, data + pos + 4, 4);
+        if (std::memcmp(data + pos, "fmt ", 4) == 0 && pos + 24 <= len) {
+            std::memcpy(&ch, data + pos + 10, 2);
+            std::memcpy(&rate, data + pos + 12, 4);
+        } else if (std::memcmp(data + pos, "data", 4) == 0) {
+            const int16_t *pcm = reinterpret_cast<const int16_t *>(data + pos + 8);
+            size_t avail = std::min<size_t>(csz, len - (pos + 8));
+            if (ch == 1) {
+                return playPcm16Mono(pcm, avail / 2, rate);
+            } else {
+                size_t frames = avail / 4;
+                std::vector<int16_t> mono(frames);
+                for (size_t i = 0; i < frames; ++i) {
+                    mono[i] = static_cast<int16_t>((static_cast<int32_t>(pcm[i * 2]) + pcm[i * 2 + 1]) / 2);
+                }
+                return playPcm16Mono(mono.data(), mono.size(), rate);
+            }
+        }
+        pos += 8 + csz + (csz & 1);
+    }
+    return ESP_FAIL;
+}
+
+esp_err_t AudioEngine::playWavFile(const std::string &path)
+{
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return ESP_ERR_NOT_FOUND;
+    std::fseek(f, 0, SEEK_END);
+    long sz = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    if (sz <= 44 || sz > 2 * 1024 * 1024) {
+        std::fclose(f);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    uint8_t *buf = static_cast<uint8_t *>(heap_caps_malloc(static_cast<size_t>(sz), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!buf) {
+        std::fclose(f);
+        return ESP_ERR_NO_MEM;
+    }
+    size_t rd = std::fread(buf, 1, static_cast<size_t>(sz), f);
+    std::fclose(f);
+    esp_err_t err = playWavBuffer(buf, rd);
+    free(buf);
+    return err;
+}
+
+} // namespace cipher

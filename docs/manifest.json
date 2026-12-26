@@ -1,0 +1,16 @@
+{
+  "name": "CIPHER//OS for Waveshare ESP32-S3-Touch-AMOLED-2.06",
+  "version": "1.0.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "cipher-os-merged.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

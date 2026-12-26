@@ -1,0 +1,8 @@
+# CIPHER//OS 16MB partition table (compatible with both 16MB and 32MB Flash revisions)
+# Name,      Type, SubType, Offset,      Size,      Flags
+nvs,         data, nvs,     0x00009000,  0x40000,
+otadata,     data, ota,     0x00049000,  0x2000,
+phy_init,    data, phy,     0x0004B000,  0x1000,
+ota_0,       app,  ota_0,   0x00050000,  0x580000,
+ota_1,       app,  ota_1,   0x005D0000,  0x580000,
+storage,     data, spiffs,  0x00B50000,  0x4B0000,

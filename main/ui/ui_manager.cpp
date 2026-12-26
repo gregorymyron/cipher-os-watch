@@ -1,0 +1,326 @@
+#include "ui/ui_manager.hpp"
+#include "ui/theme.hpp"
+
+#include <cstdio>
+#include <ctime>
+
+#include "esp_lvgl_port.h"
+#include "hal/board_hal.hpp"
+#include "services/ble_radar.hpp"
+#include "services/wifi_recon.hpp"
+
+namespace cipher::ui {
+
+namespace {
+
+lv_obj_t *s_root_screen = nullptr;
+lv_obj_t *s_status_bar = nullptr;
+lv_obj_t *s_back_btn = nullptr;
+lv_obj_t *s_title_lbl = nullptr;
+lv_obj_t *s_net_lbl = nullptr;
+lv_obj_t *s_time_lbl = nullptr;
+lv_obj_t *s_batt_lbl = nullptr;
+lv_obj_t *s_body = nullptr;
+lv_obj_t *s_toast = nullptr;
+lv_obj_t *s_toast_lbl = nullptr;
+lv_timer_t *s_toast_timer = nullptr;
+lv_obj_t *s_flash_overlay = nullptr;
+int s_flash_mode = 0; // 0=off, 1=white, 2=red
+
+AppId s_current_app = AppId::Watchface;
+AppScreen s_active = {};
+
+const char *appTitle(AppId id)
+{
+    switch (id) {
+        case AppId::Watchface: return "CIPHER//OS";
+        case AppId::Launcher:  return "APP MATRIX";
+        case AppId::AiGhost:   return "GHOST//AI";
+        case AppId::WifiRecon: return "WIFI//RECON";
+        case AppId::BleRadar:  return "BLE//RADAR";
+        case AppId::AudioLab:  return "AUDIO//LAB";
+        case AppId::ImuLab:    return "IMU//SENSE";
+        case AppId::PwrSys:    return "PWR//SYS";
+        case AppId::FileVault: return "FS//VAULT";
+        case AppId::Toolkit:   return "TOOLS//KIT";
+    }
+    return "CIPHER//OS";
+}
+
+void onTouchActivity(lv_event_t *)
+{
+    BoardHal::instance().notifyUserActivity();
+}
+
+void onBackClick(lv_event_t *)
+{
+    BoardHal::instance().haptic(HapticPattern::Click);
+    if (s_current_app == AppId::Launcher) {
+        UiManager::instance().openApp(AppId::Watchface);
+    } else if (s_current_app != AppId::Watchface) {
+        UiManager::instance().openApp(AppId::Launcher);
+    }
+}
+
+void onFlashOverlayClick(lv_event_t *)
+{
+    UiManager::instance().toggleFlashlightOverlay();
+}
+
+void toastHideCb(lv_timer_t *)
+{
+    if (s_toast) lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    if (s_toast_timer) {
+        lv_timer_delete(s_toast_timer);
+        s_toast_timer = nullptr;
+    }
+}
+
+void statusBarTimerCb(lv_timer_t *)
+{
+    if (!s_status_bar) return;
+    auto p = BoardHal::instance().getPower();
+    auto st = BoardHal::instance().getStorage();
+    auto ws = WifiRecon::instance().getStatus();
+    auto ble_hid = BleRadar::instance().isHidConnected();
+
+    time_t now = time(nullptr);
+    struct tm t = {};
+    localtime_r(&now, &t);
+    lv_label_set_text_fmt(s_time_lbl, "%02d:%02d", t.tm_hour, t.tm_min);
+
+    char net_buf[32];
+    std::snprintf(net_buf, sizeof(net_buf), "%s%s%s",
+                  ws.sta_connected ? "W " : (ws.ap_active ? "AP " : ""),
+                  ble_hid ? "BT " : "",
+                  st.sd_mounted ? "SD" : "");
+    lv_label_set_text(s_net_lbl, net_buf);
+
+    uint32_t bcol = COL_GREEN;
+    if (p.battery_percent <= 20) bcol = COL_RED;
+    else if (p.battery_percent <= 45) bcol = COL_AMBER;
+    if (p.charging) bcol = COL_CYAN;
+    lv_obj_set_style_text_color(s_batt_lbl, lv_color_hex(bcol), LV_PART_MAIN);
+    lv_label_set_text_fmt(s_batt_lbl, "%s%d%%", p.charging ? "+" : "", p.battery_percent);
+}
+
+void asyncButtonDispatch(void *arg)
+{
+    auto ev = static_cast<ButtonEvent>(reinterpret_cast<intptr_t>(arg));
+    auto &ui = UiManager::instance();
+    auto &hal = BoardHal::instance();
+
+    switch (ev) {
+        case ButtonEvent::BootShort:
+            if (s_flash_overlay && !lv_obj_has_flag(s_flash_overlay, LV_OBJ_FLAG_HIDDEN)) {
+                ui.toggleFlashlightOverlay();
+            } else if (ui.currentApp() == AppId::Watchface) {
+                ui.openApp(AppId::Launcher);
+            } else {
+                ui.openApp(AppId::Watchface);
+            }
+            break;
+        case ButtonEvent::BootLong:
+            ui.openApp(AppId::AiGhost);
+            ui.showToast("GHOST//AI READY", COL_CYAN);
+            break;
+        case ButtonEvent::PwrShort:
+            hal.setScreenSleep(!hal.isScreenAsleep());
+            break;
+        case ButtonEvent::PwrDouble:
+            ui.toggleFlashlightOverlay();
+            break;
+        case ButtonEvent::DoubleShake:
+            ui.openApp(AppId::AiGhost);
+            ui.showToast("SHAKE -> GHOST//AI", COL_PURPLE);
+            break;
+        case ButtonEvent::WristWake:
+            break;
+    }
+}
+
+} // namespace
+
+UiManager &UiManager::instance()
+{
+    static UiManager inst;
+    return inst;
+}
+
+void UiManager::init(lv_display_t *disp)
+{
+    lvgl_port_lock(0);
+    s_root_screen = lv_display_get_screen_active(disp);
+    lv_obj_set_style_bg_color(s_root_screen, lv_color_hex(COL_BG), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_root_screen, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_clear_flag(s_root_screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_root_screen, onTouchActivity, LV_EVENT_PRESSED, nullptr);
+
+    buildShell();
+    lv_timer_create(statusBarTimerCb, 1000, nullptr);
+    statusBarTimerCb(nullptr);
+    openApp(AppId::Watchface);
+    lvgl_port_unlock();
+
+    BoardHal::instance().setButtonCallback([](ButtonEvent ev) {
+        lv_async_call(asyncButtonDispatch, reinterpret_cast<void *>(static_cast<intptr_t>(ev)));
+    });
+}
+
+void UiManager::buildShell()
+{
+    // Top Status Bar
+    s_status_bar = lv_obj_create(s_root_screen);
+    lv_obj_set_size(s_status_bar, SCREEN_W, STATUS_BAR_H);
+    lv_obj_set_pos(s_status_bar, 0, 0);
+    lv_obj_set_style_bg_color(s_status_bar, lv_color_hex(0x060A10), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_status_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_side(s_status_bar, LV_BORDER_SIDE_BOTTOM, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_status_bar, lv_color_hex(COL_BORDER), LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_status_bar, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_status_bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(s_status_bar, 10, LV_PART_MAIN);
+    lv_obj_set_style_pad_ver(s_status_bar, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(s_status_bar, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_back_btn = lv_button_create(s_status_bar);
+    lv_obj_set_size(s_back_btn, 46, 30);
+    lv_obj_align(s_back_btn, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_set_style_bg_color(s_back_btn, lv_color_hex(COL_CARD_ALT), LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_back_btn, lv_color_hex(COL_CYAN), LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_back_btn, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_back_btn, 6, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(s_back_btn, 0, LV_PART_MAIN);
+    lv_obj_add_event_cb(s_back_btn, onBackClick, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *blbl = makeLabel(s_back_btn, "<", &lv_font_montserrat_18, COL_CYAN);
+    lv_obj_center(blbl);
+
+    s_title_lbl = makeLabel(s_status_bar, "CIPHER//OS", &lv_font_montserrat_16, COL_CYAN);
+    lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 54, 0);
+
+    s_batt_lbl = makeLabel(s_status_bar, "100%", &lv_font_montserrat_14, COL_GREEN);
+    lv_obj_align(s_batt_lbl, LV_ALIGN_RIGHT_MID, 0, 0);
+
+    s_time_lbl = makeLabel(s_status_bar, "00:00", &lv_font_montserrat_14, COL_TEXT);
+    lv_obj_align(s_time_lbl, LV_ALIGN_RIGHT_MID, -56, 0);
+
+    s_net_lbl = makeLabel(s_status_bar, "", &lv_font_montserrat_12, COL_AMBER);
+    lv_obj_align(s_net_lbl, LV_ALIGN_RIGHT_MID, -110, 0);
+
+    // Main app body container
+    s_body = lv_obj_create(s_root_screen);
+    lv_obj_set_size(s_body, SCREEN_W, BODY_H);
+    lv_obj_set_pos(s_body, 0, STATUS_BAR_H);
+    lv_obj_set_style_bg_color(s_body, lv_color_hex(COL_BG), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_body, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_body, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_body, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_body, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(s_body, LV_OBJ_FLAG_SCROLLABLE);
+
+    // Floating Toast Banner (on top layer)
+    s_toast = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_toast, SCREEN_W - 40, 38);
+    lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, STATUS_BAR_H + 8);
+    lv_obj_set_style_bg_color(s_toast, lv_color_hex(0x0D1726), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_toast, LV_OPA_90, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_toast, lv_color_hex(COL_CYAN), LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_toast, 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_toast, 10, LV_PART_MAIN);
+    lv_obj_clear_flag(s_toast, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    s_toast_lbl = makeLabel(s_toast, "", &lv_font_montserrat_14, COL_CYAN);
+    lv_obj_center(s_toast_lbl);
+
+    // Tactical Flashlight Fullscreen Overlay
+    s_flash_overlay = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_flash_overlay, SCREEN_W, SCREEN_H);
+    lv_obj_set_pos(s_flash_overlay, 0, 0);
+    lv_obj_set_style_bg_color(s_flash_overlay, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_flash_overlay, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_flash_overlay, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_flash_overlay, 0, LV_PART_MAIN);
+    lv_obj_add_flag(s_flash_overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_flash_overlay, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_flash_overlay, onFlashOverlayClick, LV_EVENT_CLICKED, nullptr);
+    lv_obj_t *fl = makeLabel(s_flash_overlay, "TAP TO CYCLE (WHITE -> RED -> OFF)",
+                             &lv_font_montserrat_14, 0x222222);
+    lv_obj_align(fl, LV_ALIGN_BOTTOM_MID, 0, -24);
+}
+
+void UiManager::clearActiveApp()
+{
+    if (s_active.timer) {
+        lv_timer_delete(s_active.timer);
+        s_active.timer = nullptr;
+    }
+    if (s_active.on_exit) {
+        s_active.on_exit();
+        s_active.on_exit = nullptr;
+    }
+    if (s_active.root) {
+        lv_obj_delete(s_active.root);
+        s_active.root = nullptr;
+    }
+}
+
+void UiManager::openApp(AppId app)
+{
+    clearActiveApp();
+    s_current_app = app;
+
+    lv_label_set_text(s_title_lbl, appTitle(app));
+    if (app == AppId::Watchface) {
+        lv_obj_add_flag(s_back_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 2, 0);
+    } else {
+        lv_obj_remove_flag(s_back_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 54, 0);
+    }
+
+    switch (app) {
+        case AppId::Watchface: s_active = buildWatchfaceApp(s_body); break;
+        case AppId::Launcher:  s_active = buildLauncherApp(s_body); break;
+        case AppId::AiGhost:   s_active = buildAiGhostApp(s_body); break;
+        case AppId::WifiRecon: s_active = buildWifiReconApp(s_body); break;
+        case AppId::BleRadar:  s_active = buildBleRadarApp(s_body); break;
+        case AppId::AudioLab:  s_active = buildAudioLabApp(s_body); break;
+        case AppId::ImuLab:    s_active = buildImuLabApp(s_body); break;
+        case AppId::PwrSys:    s_active = buildPwrSysApp(s_body); break;
+        case AppId::FileVault: s_active = buildFileVaultApp(s_body); break;
+        case AppId::Toolkit:   s_active = buildToolkitApp(s_body); break;
+    }
+}
+
+AppId UiManager::currentApp() const { return s_current_app; }
+
+void UiManager::showToast(const std::string &msg, uint32_t color_hex)
+{
+    if (!s_toast || !s_toast_lbl) return;
+    lv_label_set_text(s_toast_lbl, msg.c_str());
+    lv_obj_set_style_text_color(s_toast_lbl, lv_color_hex(color_hex), LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_toast, lv_color_hex(color_hex), LV_PART_MAIN);
+    lv_obj_remove_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
+    if (s_toast_timer) lv_timer_delete(s_toast_timer);
+    s_toast_timer = lv_timer_create(toastHideCb, 2200, nullptr);
+    lv_timer_set_repeat_count(s_toast_timer, 1);
+}
+
+void UiManager::toggleFlashlightOverlay()
+{
+    s_flash_mode = (s_flash_mode + 1) % 3;
+    if (s_flash_mode == 0) {
+        lv_obj_add_flag(s_flash_overlay, LV_OBJ_FLAG_HIDDEN);
+        BoardHal::instance().setBrightness(BoardHal::instance().getBrightness());
+    } else if (s_flash_mode == 1) {
+        lv_obj_set_style_bg_color(s_flash_overlay, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+        lv_obj_remove_flag(s_flash_overlay, LV_OBJ_FLAG_HIDDEN);
+        BoardHal::instance().setBrightness(100);
+    } else {
+        lv_obj_set_style_bg_color(s_flash_overlay, lv_color_hex(0xFF0000), LV_PART_MAIN);
+        lv_obj_remove_flag(s_flash_overlay, LV_OBJ_FLAG_HIDDEN);
+        BoardHal::instance().setBrightness(100);
+    }
+}
+
+} // namespace cipher::ui

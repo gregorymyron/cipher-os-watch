@@ -1,0 +1,679 @@
+#include "services/ble_radar.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "host/ble_gap.h"
+#include "host/ble_gatt.h"
+#include "host/ble_hs.h"
+#include "host/ble_uuid.h"
+#include "host/util/util.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+
+#include "hal/board_hal.hpp"
+
+namespace cipher {
+
+namespace {
+
+constexpr char TAG[] = "BLE_RADAR";
+
+SemaphoreHandle_t s_mux = nullptr;
+std::vector<BleDeviceInfo> s_devices;
+
+std::atomic<bool> s_inited{false};
+std::atomic<bool> s_synced{false};
+std::atomic<bool> s_scanning{false};
+std::atomic<bool> s_hid_adv{false};
+std::atomic<uint16_t> s_conn_handle{BLE_HS_CONN_HANDLE_NONE};
+uint8_t s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
+
+// GATT characteristic value handles for HOGP
+uint16_t s_hid_input_kb_handle = 0;
+uint16_t s_hid_input_media_handle = 0;
+uint8_t s_hid_proto_mode = 1; // Report Protocol
+uint8_t s_hid_ctrl_point = 0;
+uint8_t s_hid_kb_report[8] = {};
+uint8_t s_hid_media_report[2] = {};
+
+// Standard USB HID Report Map:
+// Report ID 1: Boot/Standard Keyboard (8 bytes: mod, reserved, 6 keycodes)
+// Report ID 2: Consumer Control Media Keys (2 bytes bitmask: Play/Pause, Next, Prev, Vol+, Vol-, Mute)
+const uint8_t s_hid_report_map[] = {
+    // Keyboard (Report ID 1)
+    0x05, 0x01,       // Usage Page (Generic Desktop)
+    0x09, 0x06,       // Usage (Keyboard)
+    0xA1, 0x01,       // Collection (Application)
+    0x85, 0x01,       //   Report ID (1)
+    0x05, 0x07,       //   Usage Page (Keyboard/Keypad)
+    0x19, 0xE0,       //   Usage Minimum (224)
+    0x29, 0xE7,       //   Usage Maximum (231)
+    0x15, 0x00,       //   Logical Minimum (0)
+    0x25, 0x01,       //   Logical Maximum (1)
+    0x75, 0x01,       //   Report Size (1)
+    0x95, 0x08,       //   Report Count (8)
+    0x81, 0x02,       //   Input (Data, Variable, Absolute) - Modifier byte
+    0x95, 0x01,       //   Report Count (1)
+    0x75, 0x08,       //   Report Size (8)
+    0x81, 0x01,       //   Input (Constant) - Reserved
+    0x95, 0x06,       //   Report Count (6)
+    0x75, 0x08,       //   Report Size (8)
+    0x15, 0x00,       //   Logical Minimum (0)
+    0x25, 0x65,       //   Logical Maximum (101)
+    0x05, 0x07,       //   Usage Page (Keyboard/Keypad)
+    0x19, 0x00,       //   Usage Minimum (0)
+    0x29, 0x65,       //   Usage Maximum (101)
+    0x81, 0x00,       //   Input (Data, Array) - Keycodes
+    0xC0,             // End Collection
+    // Consumer Control (Report ID 2)
+    0x05, 0x0C,       // Usage Page (Consumer)
+    0x09, 0x01,       // Usage (Consumer Control)
+    0xA1, 0x01,       // Collection (Application)
+    0x85, 0x02,       //   Report ID (2)
+    0x15, 0x00,       //   Logical Minimum (0)
+    0x25, 0x01,       //   Logical Maximum (1)
+    0x75, 0x01,       //   Report Size (1)
+    0x95, 0x08,       //   Report Count (8)
+    0x09, 0xCD,       //   Usage (Play/Pause)        bit 0
+    0x09, 0xB5,       //   Usage (Scan Next Track)   bit 1
+    0x09, 0xB6,       //   Usage (Scan Prev Track)   bit 2
+    0x09, 0xE9,       //   Usage (Volume Increment)  bit 3
+    0x09, 0xEA,       //   Usage (Volume Decrement)  bit 4
+    0x09, 0xE2,       //   Usage (Mute)              bit 5
+    0x09, 0xB7,       //   Usage (Stop)              bit 6
+    0x09, 0xB8,       //   Usage (Eject)             bit 7
+    0x81, 0x02,       //   Input (Data, Variable, Absolute)
+    0x75, 0x08,       //   Report Size (8)
+    0x95, 0x01,       //   Report Count (1)
+    0x81, 0x01,       //   Input (Constant)
+    0xC0              // End Collection
+};
+
+// HID Information: bcdHID=1.11, bCountryCode=0, Flags=NormallyConnectable|RemoteWake
+const uint8_t s_hid_info[4] = {0x11, 0x01, 0x00, 0x03};
+const uint8_t s_report_ref_kb[2]    = {0x01, 0x01}; // Report ID 1, Input
+const uint8_t s_report_ref_media[2] = {0x02, 0x01}; // Report ID 2, Input
+const uint8_t s_pnp_id[7]           = {0x02, 0xE5, 0x02, 0x06, 0x20, 0x01, 0x00};
+
+static int gattAccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    int id = reinterpret_cast<intptr_t>(arg);
+    switch (id) {
+        case 1: // HID Info
+            return os_mbuf_append(ctxt->om, s_hid_info, sizeof(s_hid_info)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 2: // Report Map
+            return os_mbuf_append(ctxt->om, s_hid_report_map, sizeof(s_hid_report_map)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 3: // Protocol Mode
+            if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+                if (OS_MBUF_PKTLEN(ctxt->om) == 1) {
+                    os_mbuf_copydata(ctxt->om, 0, 1, &s_hid_proto_mode);
+                }
+                return 0;
+            }
+            return os_mbuf_append(ctxt->om, &s_hid_proto_mode, 1) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 4: // HID Control Point
+            if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR && OS_MBUF_PKTLEN(ctxt->om) == 1) {
+                os_mbuf_copydata(ctxt->om, 0, 1, &s_hid_ctrl_point);
+            }
+            return 0;
+        case 5: // Keyboard Input Report
+            return os_mbuf_append(ctxt->om, s_hid_kb_report, sizeof(s_hid_kb_report)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 6: // Media Input Report
+            return os_mbuf_append(ctxt->om, s_hid_media_report, sizeof(s_hid_media_report)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 7: // Battery Level
+        {
+            uint8_t lvl = static_cast<uint8_t>(BoardHal::instance().getPower().battery_percent);
+            return os_mbuf_append(ctxt->om, &lvl, 1) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        case 8: // PnP ID
+            return os_mbuf_append(ctxt->om, s_pnp_id, sizeof(s_pnp_id)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 9: // Manufacturer
+        {
+            const char *m = "CIPHER//OS";
+            return os_mbuf_append(ctxt->om, m, std::strlen(m)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        case 10: // Report Ref KB
+            return os_mbuf_append(ctxt->om, s_report_ref_kb, sizeof(s_report_ref_kb)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 11: // Report Ref Media
+            return os_mbuf_append(ctxt->om, s_report_ref_media, sizeof(s_report_ref_media)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        default:
+            return BLE_ATT_ERR_UNLIKELY;
+    }
+}
+
+static ble_uuid16_t s_uuid_dis        = BLE_UUID16_INIT(0x180A);
+static ble_uuid16_t s_uuid_mfr        = BLE_UUID16_INIT(0x2A29);
+static ble_uuid16_t s_uuid_pnp        = BLE_UUID16_INIT(0x2A50);
+static ble_uuid16_t s_uuid_bas        = BLE_UUID16_INIT(0x180F);
+static ble_uuid16_t s_uuid_batt_lvl   = BLE_UUID16_INIT(0x2A19);
+static ble_uuid16_t s_uuid_hid        = BLE_UUID16_INIT(0x1812);
+static ble_uuid16_t s_uuid_hid_info   = BLE_UUID16_INIT(0x2A4A);
+static ble_uuid16_t s_uuid_hid_map    = BLE_UUID16_INIT(0x2A4B);
+static ble_uuid16_t s_uuid_hid_ctrl   = BLE_UUID16_INIT(0x2A4C);
+static ble_uuid16_t s_uuid_hid_rep    = BLE_UUID16_INIT(0x2A4D);
+static ble_uuid16_t s_uuid_hid_proto  = BLE_UUID16_INIT(0x2A4E);
+static ble_uuid16_t s_uuid_rep_ref    = BLE_UUID16_INIT(0x2908);
+
+static struct ble_gatt_dsc_def s_kb_dscs[] = {
+    { .uuid = &s_uuid_rep_ref.u, .att_flags = BLE_ATT_F_READ, .min_key_size = 0, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(10) },
+    { 0 }
+};
+
+static struct ble_gatt_dsc_def s_media_dscs[] = {
+    { .uuid = &s_uuid_rep_ref.u, .att_flags = BLE_ATT_F_READ, .min_key_size = 0, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(11) },
+    { 0 }
+};
+
+static struct ble_gatt_chr_def s_dis_chrs[] = {
+    { .uuid = &s_uuid_mfr.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(9), .descriptors = nullptr, .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_pnp.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(8), .descriptors = nullptr, .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { 0 }
+};
+
+static struct ble_gatt_chr_def s_bas_chrs[] = {
+    { .uuid = &s_uuid_batt_lvl.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(7), .descriptors = nullptr, .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { 0 }
+};
+
+static struct ble_gatt_chr_def s_hid_chrs[] = {
+    { .uuid = &s_uuid_hid_info.u,  .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(1), .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_map.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(2), .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_proto.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(3), .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_ctrl.u,  .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(4), .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_WRITE_NO_RSP, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_rep.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(5), .descriptors = s_kb_dscs,    .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .min_key_size = 0, .val_handle = &s_hid_input_kb_handle, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_rep.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(6), .descriptors = s_media_dscs, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .min_key_size = 0, .val_handle = &s_hid_input_media_handle, .cpfd = nullptr },
+    { 0 }
+};
+
+static const struct ble_gatt_svc_def s_gatt_svcs[] = {
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_dis.u, .includes = nullptr, .characteristics = s_dis_chrs },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_bas.u, .includes = nullptr, .characteristics = s_bas_chrs },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_hid.u, .includes = nullptr, .characteristics = s_hid_chrs },
+    { 0 }
+};
+
+void fingerprintDevice(BleDeviceInfo &dev, const struct ble_hs_adv_fields &fields)
+{
+    dev.is_tracker = false;
+    dev.fingerprint = "BLE Device";
+
+    if (fields.mfg_data_len >= 2 && fields.mfg_data) {
+        uint16_t cid = static_cast<uint16_t>(fields.mfg_data[0]) | (static_cast<uint16_t>(fields.mfg_data[1]) << 8);
+        dev.company_id = cid;
+        switch (cid) {
+            case 0x004C: // Apple
+                if (fields.mfg_data_len >= 3) {
+                    uint8_t t = fields.mfg_data[2];
+                    if (t == 0x12) {
+                        dev.fingerprint = "AirTag/FindMy";
+                        dev.is_tracker = true;
+                    } else if (t == 0x07) {
+                        dev.fingerprint = "AirPods/Beats";
+                    } else if (t == 0x10) {
+                        dev.fingerprint = "Apple Nearby";
+                    } else if (t == 0x0F || t == 0x05) {
+                        dev.fingerprint = "Apple Handoff";
+                    } else {
+                        dev.fingerprint = "Apple Device";
+                    }
+                } else {
+                    dev.fingerprint = "Apple Device";
+                }
+                break;
+            case 0x0006: dev.fingerprint = "Microsoft"; break;
+            case 0x0075: dev.fingerprint = "Samsung"; break;
+            case 0x00E0: dev.fingerprint = "Google"; break;
+            case 0x0059: dev.fingerprint = "Nordic Semi"; break;
+            case 0x02E5: dev.fingerprint = "Espressif"; break;
+            case 0x0087: dev.fingerprint = "Garmin"; break;
+            case 0x0157: dev.fingerprint = "Xiaomi/Mi"; break;
+            case 0x038F: dev.fingerprint = "Xiaomi"; break;
+            case 0x0171: dev.fingerprint = "Amazon"; break;
+            case 0x012D: dev.fingerprint = "Sony Audio"; break;
+            default: break;
+        }
+    }
+
+    for (int i = 0; i < fields.num_uuids16; ++i) {
+        uint16_t u = fields.uuids16[i].value;
+        if (u == 0xFEED) { dev.fingerprint = "Tile Tracker"; dev.is_tracker = true; }
+        else if (u == 0xFD5A) { dev.fingerprint = "SmartTag"; dev.is_tracker = true; }
+        else if (u == 0xFE2C) { dev.fingerprint = "Fast Pair"; }
+        else if (u == 0x3080 || u == 0x3081 || u == 0x3082) { dev.fingerprint = "Flipper Zero"; }
+        else if (u == 0x1812) { dev.fingerprint = "BLE HID"; }
+        else if (u == 0x180D) { dev.fingerprint = "Heart Monitor"; }
+    }
+
+    if (!dev.name.empty()) {
+        std::string low = dev.name;
+        for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low.find("flipper") != std::string::npos) dev.fingerprint = "Flipper Zero";
+        else if (low.find("airtag") != std::string::npos) { dev.fingerprint = "AirTag"; dev.is_tracker = true; }
+        else if (low.find("tile") != std::string::npos) { dev.fingerprint = "Tile Tracker"; dev.is_tracker = true; }
+        else if (low.find("smarttag") != std::string::npos) { dev.fingerprint = "SmartTag"; dev.is_tracker = true; }
+    }
+}
+
+void startHidAdvInternal();
+
+int gapEventCb(struct ble_gap_event *event, void *)
+{
+    switch (event->type) {
+        case BLE_GAP_EVENT_DISC: {
+            struct ble_hs_adv_fields fields = {};
+            ble_hs_adv_parse_fields(&fields, event->disc.data, event->disc.length_data);
+
+            bool newly_found_tracker = false;
+            int64_t now_us = esp_timer_get_time();
+
+            xSemaphoreTake(s_mux, portMAX_DELAY);
+            auto it = std::find_if(s_devices.begin(), s_devices.end(), [&](const BleDeviceInfo &d) {
+                return std::memcmp(d.addr, event->disc.addr.val, 6) == 0;
+            });
+
+            if (it == s_devices.end()) {
+                if (s_devices.size() < 64) {
+                    BleDeviceInfo d;
+                    std::memcpy(d.addr, event->disc.addr.val, 6);
+                    d.addr_type = event->disc.addr.type;
+                    d.rssi = event->disc.rssi;
+                    if (fields.name && fields.name_len > 0) {
+                        d.name.assign(reinterpret_cast<const char *>(fields.name), fields.name_len);
+                    }
+                    fingerprintDevice(d, fields);
+                    d.last_seen_us = now_us;
+                    d.seen_count = 1;
+                    newly_found_tracker = d.is_tracker;
+                    s_devices.push_back(std::move(d));
+                }
+            } else {
+                it->rssi = event->disc.rssi;
+                it->last_seen_us = now_us;
+                it->seen_count++;
+                if (it->name.empty() && fields.name && fields.name_len > 0) {
+                    it->name.assign(reinterpret_cast<const char *>(fields.name), fields.name_len);
+                    fingerprintDevice(*it, fields);
+                }
+            }
+            xSemaphoreGive(s_mux);
+
+            if (newly_found_tracker) {
+                BoardHal::instance().haptic(HapticPattern::DoubleClick);
+            }
+            return 0;
+        }
+        case BLE_GAP_EVENT_DISC_COMPLETE:
+            s_scanning.store(false);
+            return 0;
+
+        case BLE_GAP_EVENT_CONNECT:
+            if (event->connect.status == 0) {
+                s_conn_handle.store(event->connect.conn_handle);
+                s_hid_adv.store(false);
+                ble_gap_security_initiate(event->connect.conn_handle);
+                BoardHal::instance().haptic(HapticPattern::Success);
+                ESP_LOGI(TAG, "BLE HID client connected (handle=%u)", event->connect.conn_handle);
+            } else if (s_hid_adv.load()) {
+                startHidAdvInternal();
+            }
+            return 0;
+
+        case BLE_GAP_EVENT_DISCONNECT:
+            s_conn_handle.store(BLE_HS_CONN_HANDLE_NONE);
+            ESP_LOGI(TAG, "BLE HID client disconnected");
+            if (s_hid_adv.load()) {
+                startHidAdvInternal();
+            }
+            return 0;
+
+        case BLE_GAP_EVENT_ENC_CHANGE:
+            ESP_LOGI(TAG, "BLE encryption status=%d", event->enc_change.status);
+            return 0;
+
+        case BLE_GAP_EVENT_REPEAT_PAIRING: {
+            struct ble_gap_conn_desc desc;
+            ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc);
+            ble_store_util_delete_peer(&desc.peer_id_addr);
+            return BLE_GAP_REPEAT_PAIRING_RETRY;
+        }
+
+        default:
+            return 0;
+    }
+}
+
+void startHidAdvInternal()
+{
+    if (!s_synced.load()) return;
+
+    struct ble_hs_adv_fields fields = {};
+    fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.appearance = 0x03C1; // HID Keyboard
+    fields.appearance_is_present = 1;
+
+    static ble_uuid16_t hid_uuid = BLE_UUID16_INIT(0x1812);
+    fields.uuids16 = &hid_uuid;
+    fields.num_uuids16 = 1;
+    fields.uuids16_is_complete = 1;
+
+    const char *name = "CIPHER-WATCH";
+    fields.name = reinterpret_cast<const uint8_t *>(name);
+    fields.name_len = static_cast<uint8_t>(std::strlen(name));
+    fields.name_is_complete = 1;
+
+    ble_gap_adv_set_fields(&fields);
+
+    struct ble_gap_adv_params adv_params = {};
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    int rc = ble_gap_adv_start(s_own_addr_type, nullptr, BLE_HS_FOREVER, &adv_params, gapEventCb, nullptr);
+    if (rc == 0) {
+        s_hid_adv.store(true);
+    } else {
+        ESP_LOGW(TAG, "ble_gap_adv_start rc=%d", rc);
+    }
+}
+
+void onBleSync()
+{
+    ble_hs_util_ensure_addr(0);
+    ble_hs_id_infer_auto(0, &s_own_addr_type);
+    s_synced.store(true);
+    ESP_LOGI(TAG, "NimBLE synced (addr_type=%u)", s_own_addr_type);
+}
+
+void onBleReset(int reason)
+{
+    ESP_LOGW(TAG, "NimBLE reset reason=%d", reason);
+    s_synced.store(false);
+}
+
+void nimbleHostTask(void *)
+{
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+// ASCII to USB HID usage code + shift flag
+bool asciiToHid(char ch, uint8_t &mod, uint8_t &code)
+{
+    mod = 0;
+    code = 0;
+    if (ch >= 'a' && ch <= 'z') { code = static_cast<uint8_t>(0x04 + (ch - 'a')); return true; }
+    if (ch >= 'A' && ch <= 'Z') { mod = 0x02; code = static_cast<uint8_t>(0x04 + (ch - 'A')); return true; }
+    if (ch >= '1' && ch <= '9') { code = static_cast<uint8_t>(0x1E + (ch - '1')); return true; }
+    if (ch == '0') { code = 0x27; return true; }
+    switch (ch) {
+        case '\n': case '\r': code = 0x28; return true;
+        case '\t': code = 0x2B; return true;
+        case ' ':  code = 0x2C; return true;
+        case '-':  code = 0x2D; return true;
+        case '_':  mod = 0x02; code = 0x2D; return true;
+        case '=':  code = 0x2E; return true;
+        case '+':  mod = 0x02; code = 0x2E; return true;
+        case '[':  code = 0x2F; return true;
+        case '{':  mod = 0x02; code = 0x2F; return true;
+        case ']':  code = 0x30; return true;
+        case '}':  mod = 0x02; code = 0x30; return true;
+        case '\\': code = 0x31; return true;
+        case '|':  mod = 0x02; code = 0x31; return true;
+        case ';':  code = 0x33; return true;
+        case ':':  mod = 0x02; code = 0x33; return true;
+        case '\'': code = 0x34; return true;
+        case '"':  mod = 0x02; code = 0x34; return true;
+        case '`':  code = 0x35; return true;
+        case '~':  mod = 0x02; code = 0x35; return true;
+        case ',':  code = 0x36; return true;
+        case '<':  mod = 0x02; code = 0x36; return true;
+        case '.':  code = 0x37; return true;
+        case '>':  mod = 0x02; code = 0x37; return true;
+        case '/':  code = 0x38; return true;
+        case '?':  mod = 0x02; code = 0x38; return true;
+        case '!':  mod = 0x02; code = 0x1E; return true;
+        case '@':  mod = 0x02; code = 0x1F; return true;
+        case '#':  mod = 0x02; code = 0x20; return true;
+        case '$':  mod = 0x02; code = 0x21; return true;
+        case '%':  mod = 0x02; code = 0x22; return true;
+        case '^':  mod = 0x02; code = 0x23; return true;
+        case '&':  mod = 0x02; code = 0x24; return true;
+        case '*':  mod = 0x02; code = 0x25; return true;
+        case '(':  mod = 0x02; code = 0x26; return true;
+        case ')':  mod = 0x02; code = 0x27; return true;
+        default: return false;
+    }
+}
+
+esp_err_t notifyReport(uint16_t val_handle, const uint8_t *data, size_t len)
+{
+    uint16_t ch = s_conn_handle.load();
+    if (ch == BLE_HS_CONN_HANDLE_NONE || val_handle == 0) return ESP_ERR_INVALID_STATE;
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(data, len);
+    if (!om) return ESP_ERR_NO_MEM;
+    int rc = ble_gatts_notify_custom(ch, val_handle, om);
+    return (rc == 0) ? ESP_OK : ESP_FAIL;
+}
+
+} // namespace
+
+std::string BleDeviceInfo::addrStr() const
+{
+    char buf[20];
+    std::snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+                  addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
+    return buf;
+}
+
+BleRadar &BleRadar::instance()
+{
+    static BleRadar inst;
+    return inst;
+}
+
+esp_err_t BleRadar::init()
+{
+    if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (s_inited.exchange(true)) return ESP_OK;
+
+    esp_err_t err = nimble_port_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
+        s_inited.store(false);
+        return err;
+    }
+
+    ble_hs_cfg.sync_cb = onBleSync;
+    ble_hs_cfg.reset_cb = onBleReset;
+    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    ble_svc_gap_device_name_set("CIPHER-WATCH");
+    ble_svc_gap_device_appearance_set(0x03C1);
+
+    ble_gatts_count_cfg(s_gatt_svcs);
+    ble_gatts_add_svcs(s_gatt_svcs);
+
+    nimble_port_freertos_init(nimbleHostTask);
+    ESP_LOGI(TAG, "BLE Radar + HOGP HID initialized");
+    return ESP_OK;
+}
+
+esp_err_t BleRadar::startScan()
+{
+    if (!s_synced.load()) return ESP_ERR_INVALID_STATE;
+    if (s_scanning.load()) return ESP_OK;
+
+    struct ble_gap_disc_params params = {};
+    params.filter_duplicates = 0;
+    params.passive = 0; // Active scan to grab scan response names
+    params.itvl = 0x50;
+    params.window = 0x30;
+    int rc = ble_gap_disc(s_own_addr_type, 20000, &params, gapEventCb, nullptr);
+    if (rc == 0) {
+        s_scanning.store(true);
+        return ESP_OK;
+    }
+    return ESP_FAIL;
+}
+
+esp_err_t BleRadar::stopScan()
+{
+    if (!s_scanning.load()) return ESP_OK;
+    ble_gap_disc_cancel();
+    s_scanning.store(false);
+    return ESP_OK;
+}
+
+bool BleRadar::isScanning() const { return s_scanning.load(); }
+
+void BleRadar::clearDevices()
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_devices.clear();
+    xSemaphoreGive(s_mux);
+}
+
+std::vector<BleDeviceInfo> BleRadar::getDevices() const
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    auto copy = s_devices;
+    xSemaphoreGive(s_mux);
+    std::sort(copy.begin(), copy.end(), [](const BleDeviceInfo &a, const BleDeviceInfo &b) {
+        if (a.is_tracker != b.is_tracker) return a.is_tracker > b.is_tracker;
+        return a.rssi > b.rssi;
+    });
+    return copy;
+}
+
+int BleRadar::getTrackerCount() const
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    int n = 0;
+    for (const auto &d : s_devices) {
+        if (d.is_tracker) n++;
+    }
+    xSemaphoreGive(s_mux);
+    return n;
+}
+
+esp_err_t BleRadar::setHidAdvertising(bool enable)
+{
+    if (!s_synced.load()) return ESP_ERR_INVALID_STATE;
+    if (enable) {
+        startHidAdvInternal();
+    } else {
+        s_hid_adv.store(false);
+        ble_gap_adv_stop();
+    }
+    return ESP_OK;
+}
+
+bool BleRadar::isHidAdvertising() const { return s_hid_adv.load(); }
+bool BleRadar::isHidConnected() const { return s_conn_handle.load() != BLE_HS_CONN_HANDLE_NONE; }
+
+esp_err_t BleRadar::sendKeyCombo(const std::string &combo)
+{
+    if (!isHidConnected()) return ESP_ERR_INVALID_STATE;
+
+    // Consumer media keys
+    uint8_t media_bit = 0;
+    if (combo == "MEDIA_PLAY") media_bit = (1U << 0);
+    else if (combo == "MEDIA_NEXT") media_bit = (1U << 1);
+    else if (combo == "MEDIA_PREV") media_bit = (1U << 2);
+    else if (combo == "MEDIA_VOL_UP") media_bit = (1U << 3);
+    else if (combo == "MEDIA_VOL_DN") media_bit = (1U << 4);
+    else if (combo == "MEDIA_MUTE") media_bit = (1U << 5);
+
+    if (media_bit != 0) {
+        s_hid_media_report[0] = media_bit;
+        s_hid_media_report[1] = 0;
+        notifyReport(s_hid_input_media_handle, s_hid_media_report, 2);
+        vTaskDelay(pdMS_TO_TICKS(30));
+        s_hid_media_report[0] = 0;
+        return notifyReport(s_hid_input_media_handle, s_hid_media_report, 2);
+    }
+
+    // Keyboard modifier+key combo like "CTRL+ALT+T", "GUI+L"
+    uint8_t mod = 0;
+    uint8_t key = 0;
+    size_t start = 0;
+    while (start < combo.size()) {
+        size_t plus = combo.find('+', start);
+        std::string tok = (plus == std::string::npos) ? combo.substr(start) : combo.substr(start, plus - start);
+        for (char &c : tok) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (tok == "CTRL") mod |= 0x01;
+        else if (tok == "SHIFT") mod |= 0x02;
+        else if (tok == "ALT") mod |= 0x04;
+        else if (tok == "GUI" || tok == "WIN" || tok == "CMD") mod |= 0x08;
+        else if (tok == "ENTER") key = 0x28;
+        else if (tok == "ESC") key = 0x29;
+        else if (tok == "TAB") key = 0x2B;
+        else if (tok == "SPACE") key = 0x2C;
+        else if (tok.size() == 1) {
+            uint8_t dummy = 0;
+            asciiToHid(static_cast<char>(std::tolower(static_cast<unsigned char>(tok[0]))), dummy, key);
+        }
+        if (plus == std::string::npos) break;
+        start = plus + 1;
+    }
+
+    std::memset(s_hid_kb_report, 0, sizeof(s_hid_kb_report));
+    s_hid_kb_report[0] = mod;
+    s_hid_kb_report[2] = key;
+    notifyReport(s_hid_input_kb_handle, s_hid_kb_report, 8);
+    vTaskDelay(pdMS_TO_TICKS(35));
+    std::memset(s_hid_kb_report, 0, sizeof(s_hid_kb_report));
+    return notifyReport(s_hid_input_kb_handle, s_hid_kb_report, 8);
+}
+
+esp_err_t BleRadar::sendText(const std::string &text)
+{
+    if (!isHidConnected()) return ESP_ERR_INVALID_STATE;
+    for (char ch : text) {
+        uint8_t mod = 0, code = 0;
+        if (!asciiToHid(ch, mod, code)) continue;
+        std::memset(s_hid_kb_report, 0, sizeof(s_hid_kb_report));
+        s_hid_kb_report[0] = mod;
+        s_hid_kb_report[2] = code;
+        notifyReport(s_hid_input_kb_handle, s_hid_kb_report, 8);
+        vTaskDelay(pdMS_TO_TICKS(18));
+        std::memset(s_hid_kb_report, 0, sizeof(s_hid_kb_report));
+        notifyReport(s_hid_input_kb_handle, s_hid_kb_report, 8);
+        vTaskDelay(pdMS_TO_TICKS(18));
+    }
+    return ESP_OK;
+}
+
+esp_err_t BleRadar::runMacro(const std::string &type, const std::string &payload)
+{
+    if (type == "combo") return sendKeyCombo(payload);
+    return sendText(payload);
+}
+
+std::string BleRadar::getTelemetrySummary() const
+{
+    auto devs = getDevices();
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "BLE=%zu devices (%d trackers) HID=%s",
+                  devs.size(), getTrackerCount(), isHidConnected() ? "PAIRED" : "IDLE");
+    return buf;
+}
+
+} // namespace cipher

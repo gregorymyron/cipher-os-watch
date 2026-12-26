@@ -1,0 +1,557 @@
+#include "services/ai_agent.hpp"
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "hal/board_hal.hpp"
+#include "services/audio_engine.hpp"
+#include "services/ble_radar.hpp"
+#include "services/config_store.hpp"
+#include "services/wifi_recon.hpp"
+
+namespace cipher {
+
+namespace {
+
+constexpr char TAG[] = "GHOST_AI";
+constexpr size_t MAX_HISTORY_TURNS = 10;
+
+SemaphoreHandle_t s_mux = nullptr;
+AiStatus s_status = {};
+std::vector<ChatMessage> s_history;
+std::atomic<bool> s_busy{false};
+
+struct HttpAccum {
+    std::vector<uint8_t> body;
+    size_t max_bytes = 512 * 1024;
+};
+
+esp_err_t httpEventCb(esp_http_client_event_t *evt)
+{
+    auto *acc = static_cast<HttpAccum *>(evt->user_data);
+    if (evt->event_id == HTTP_EVENT_ON_DATA && acc && evt->data && evt->data_len > 0) {
+        if (acc->body.size() + evt->data_len <= acc->max_bytes) {
+            const auto *p = static_cast<const uint8_t *>(evt->data);
+            acc->body.insert(acc->body.end(), p, p + evt->data_len);
+        }
+    }
+    return ESP_OK;
+}
+
+bool isHttpsUrl(const std::string &url)
+{
+    return url.rfind("https://", 0) == 0;
+}
+
+struct AsyncJob {
+    bool is_voice = false;
+    std::string text;
+};
+
+void aiWorkerTask(void *arg)
+{
+    auto *job = static_cast<AsyncJob *>(arg);
+    auto &ai = AiAgent::instance();
+
+    std::string err;
+    std::string prompt = job->text;
+
+    if (job->is_voice) {
+        auto wav = AudioEngine::instance().stopVoiceCaptureAsWav();
+        if (wav.empty()) {
+            xSemaphoreTake(s_mux, portMAX_DELAY);
+            s_status.state = AiState::Error;
+            s_status.status_text = "AUDIO TOO SHORT";
+            s_status.last_error = "Hold mic longer to capture speech.";
+            xSemaphoreGive(s_mux);
+            delete job;
+            s_busy.store(false);
+            vTaskDelete(nullptr);
+            return;
+        }
+        // Transcribe via Whisper-compatible STT
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_status.state = AiState::Transcribing;
+        s_status.status_text = "TRANSCRIBING...";
+        xSemaphoreGive(s_mux);
+
+        // Call internal query pipeline
+        std::string reply = ai.querySync("__VOICE_WAV_INTERNAL__" + std::to_string(wav.size()), &err);
+        (void)reply;
+    } else {
+        ai.querySync(prompt, &err);
+    }
+
+    delete job;
+    s_busy.store(false);
+    vTaskDelete(nullptr);
+}
+
+// Holds captured WAV for async voice job without copying through std::string
+std::vector<uint8_t> s_pending_wav;
+
+} // namespace
+
+AiAgent &AiAgent::instance()
+{
+    static AiAgent inst;
+    return inst;
+}
+
+esp_err_t AiAgent::init()
+{
+    if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    return ESP_OK;
+}
+
+void AiAgent::setState(AiState st, const std::string &msg)
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_status.state = st;
+    s_status.status_text = msg;
+    xSemaphoreGive(s_mux);
+}
+
+AiStatus AiAgent::getStatus() const
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    AiStatus copy = s_status;
+    xSemaphoreGive(s_mux);
+    return copy;
+}
+
+std::vector<ChatMessage> AiAgent::getHistory() const
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    auto copy = s_history;
+    xSemaphoreGive(s_mux);
+    return copy;
+}
+
+void AiAgent::clearHistory()
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_history.clear();
+    s_status.last_user.clear();
+    s_status.last_reply.clear();
+    s_status.last_error.clear();
+    s_status.state = AiState::Idle;
+    s_status.status_text = "HISTORY CLEARED";
+    xSemaphoreGive(s_mux);
+}
+
+void AiAgent::appendHistory(const std::string &role, const std::string &content)
+{
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_history.push_back({role, content});
+    while (s_history.size() > MAX_HISTORY_TURNS * 2) {
+        s_history.erase(s_history.begin());
+    }
+    xSemaphoreGive(s_mux);
+
+    // Append JSONL log to SD/SPIFFS
+    std::string path = BoardHal::instance().getDataRoot() + "/ai_history.jsonl";
+    FILE *f = std::fopen(path.c_str(), "ab");
+    if (f) {
+        cJSON *obj = cJSON_CreateObject();
+        cJSON_AddNumberToObject(obj, "ts", static_cast<double>(time(nullptr)));
+        cJSON_AddStringToObject(obj, "role", role.c_str());
+        cJSON_AddStringToObject(obj, "content", content.c_str());
+        char *line = cJSON_PrintUnformatted(obj);
+        if (line) {
+            std::fprintf(f, "%s\n", line);
+            cJSON_free(line);
+        }
+        cJSON_Delete(obj);
+        std::fclose(f);
+    }
+}
+
+std::string AiAgent::buildSystemPrompt() const
+{
+    OsConfig cfg = ConfigStore::instance().get();
+    std::string sp = cfg.system_prompt;
+    if (!cfg.inject_telemetry) return sp;
+
+    PowerTelemetry p = BoardHal::instance().getPower();
+    ImuTelemetry im = BoardHal::instance().getImu();
+    time_t now = time(nullptr);
+    struct tm t = {};
+    localtime_r(&now, &t);
+
+    char tele[384];
+    std::snprintf(tele, sizeof(tele),
+                  "\n[LIVE WATCH TELEMETRY] Time=%04d-%02d-%02d %02d:%02d:%02d | "
+                  "Batt=%d%%(%umV,%s,%.1fC) | Steps=%lu | Pitch=%.0f Roll=%.0f | %s | %s",
+                  t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec,
+                  p.battery_percent, p.battery_mv, p.charge_state, p.die_temp_c,
+                  static_cast<unsigned long>(im.steps), im.pitch, im.roll,
+                  WifiRecon::instance().getTelemetrySummary().c_str(),
+                  BleRadar::instance().getTelemetrySummary().c_str());
+    sp += tele;
+    return sp;
+}
+
+std::string AiAgent::transcribeWav(const std::vector<uint8_t> &wav, std::string &err_out)
+{
+    OsConfig cfg = ConfigStore::instance().get();
+    if (cfg.stt_url.empty()) {
+        err_out = "STT URL not configured";
+        return {};
+    }
+    std::string api_key = cfg.stt_api_key.empty() ? cfg.llm_api_key : cfg.stt_api_key;
+
+    const std::string boundary = "----CipherWatchBoundary7MA4YWxk";
+    std::string head =
+        "--" + boundary + "\r\n"
+        "Content-Disposition: form-data; name=\"model\"\r\n\r\n" +
+        cfg.stt_model + "\r\n"
+        "--" + boundary + "\r\n"
+        "Content-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n"
+        "Content-Type: audio/wav\r\n\r\n";
+    std::string tail = "\r\n--" + boundary + "--\r\n";
+
+    size_t total_len = head.size() + wav.size() + tail.size();
+    uint8_t *payload = static_cast<uint8_t *>(heap_caps_malloc(total_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!payload) {
+        err_out = "PSRAM alloc failed for STT";
+        return {};
+    }
+    std::memcpy(payload, head.data(), head.size());
+    std::memcpy(payload + head.size(), wav.data(), wav.size());
+    std::memcpy(payload + head.size() + wav.size(), tail.data(), tail.size());
+
+    HttpAccum acc;
+    acc.max_bytes = 64 * 1024;
+    esp_http_client_config_t hcfg = {};
+    hcfg.url = cfg.stt_url.c_str();
+    hcfg.method = HTTP_METHOD_POST;
+    hcfg.timeout_ms = 25000;
+    hcfg.event_handler = httpEventCb;
+    hcfg.user_data = &acc;
+    if (isHttpsUrl(cfg.stt_url)) {
+        hcfg.crt_bundle_attach = esp_crt_bundle_attach;
+    }
+
+    esp_http_client_handle_t client = esp_http_client_init(&hcfg);
+    if (!client) {
+        free(payload);
+        err_out = "HTTP client init failed";
+        return {};
+    }
+
+    std::string ctype = "multipart/form-data; boundary=" + boundary;
+    esp_http_client_set_header(client, "Content-Type", ctype.c_str());
+    if (!api_key.empty()) {
+        std::string auth = "Bearer " + api_key;
+        esp_http_client_set_header(client, "Authorization", auth.c_str());
+    }
+    esp_http_client_set_post_field(client, reinterpret_cast<const char *>(payload), static_cast<int>(total_len));
+
+    esp_err_t err = esp_http_client_perform(client);
+    int code = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    free(payload);
+
+    if (err != ESP_OK || code < 200 || code >= 300) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "STT HTTP %d (%s)", code, esp_err_to_name(err));
+        err_out = buf;
+        return {};
+    }
+
+    std::string body(acc.body.begin(), acc.body.end());
+    cJSON *root = cJSON_Parse(body.c_str());
+    std::string text;
+    if (root) {
+        cJSON *t = cJSON_GetObjectItemCaseSensitive(root, "text");
+        if (cJSON_IsString(t) && t->valuestring) {
+            text = t->valuestring;
+        }
+        cJSON_Delete(root);
+    }
+    if (text.empty()) {
+        err_out = "Empty STT transcript";
+    }
+    return text;
+}
+
+std::string AiAgent::chatCompletion(const std::string &user_text, std::string &err_out)
+{
+    OsConfig cfg = ConfigStore::instance().get();
+    if (cfg.llm_url.empty()) {
+        err_out = "Set LLM URL in Web Portal (192.168.4.1)";
+        return {};
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "model", cfg.llm_model.c_str());
+    cJSON_AddNumberToObject(root, "temperature", cfg.temperature);
+    cJSON_AddNumberToObject(root, "max_tokens", cfg.max_tokens);
+
+    cJSON *msgs = cJSON_AddArrayToObject(root, "messages");
+    {
+        std::string sp = buildSystemPrompt();
+        cJSON *m = cJSON_CreateObject();
+        cJSON_AddStringToObject(m, "role", "system");
+        cJSON_AddStringToObject(m, "content", sp.c_str());
+        cJSON_AddItemToArray(msgs, m);
+    }
+
+    auto hist = getHistory();
+    for (const auto &hm : hist) {
+        cJSON *m = cJSON_CreateObject();
+        cJSON_AddStringToObject(m, "role", hm.role.c_str());
+        cJSON_AddStringToObject(m, "content", hm.content.c_str());
+        cJSON_AddItemToArray(msgs, m);
+    }
+    {
+        cJSON *m = cJSON_CreateObject();
+        cJSON_AddStringToObject(m, "role", "user");
+        cJSON_AddStringToObject(m, "content", user_text.c_str());
+        cJSON_AddItemToArray(msgs, m);
+    }
+
+    char *body_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!body_str) {
+        err_out = "JSON build failed";
+        return {};
+    }
+
+    HttpAccum acc;
+    acc.max_bytes = 128 * 1024;
+    esp_http_client_config_t hcfg = {};
+    hcfg.url = cfg.llm_url.c_str();
+    hcfg.method = HTTP_METHOD_POST;
+    hcfg.timeout_ms = 35000;
+    hcfg.event_handler = httpEventCb;
+    hcfg.user_data = &acc;
+    if (isHttpsUrl(cfg.llm_url)) {
+        hcfg.crt_bundle_attach = esp_crt_bundle_attach;
+    }
+
+    esp_http_client_handle_t client = esp_http_client_init(&hcfg);
+    if (!client) {
+        cJSON_free(body_str);
+        err_out = "HTTP init failed";
+        return {};
+    }
+
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    if (!cfg.llm_api_key.empty()) {
+        std::string auth = "Bearer " + cfg.llm_api_key;
+        esp_http_client_set_header(client, "Authorization", auth.c_str());
+    }
+    esp_http_client_set_post_field(client, body_str, static_cast<int>(std::strlen(body_str)));
+
+    esp_err_t err = esp_http_client_perform(client);
+    int code = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
+    cJSON_free(body_str);
+
+    std::string resp_str(acc.body.begin(), acc.body.end());
+    if (err != ESP_OK || code < 200 || code >= 300) {
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "LLM HTTP %d (%s): %.80s",
+                      code, esp_err_to_name(err), resp_str.c_str());
+        err_out = buf;
+        return {};
+    }
+
+    cJSON *j = cJSON_Parse(resp_str.c_str());
+    std::string reply;
+    if (j) {
+        cJSON *choices = cJSON_GetObjectItemCaseSensitive(j, "choices");
+        if (cJSON_IsArray(choices) && cJSON_GetArraySize(choices) > 0) {
+            cJSON *first = cJSON_GetArrayItem(choices, 0);
+            cJSON *msg = cJSON_GetObjectItemCaseSensitive(first, "message");
+            cJSON *content = msg ? cJSON_GetObjectItemCaseSensitive(msg, "content") : nullptr;
+            if (cJSON_IsString(content) && content->valuestring) {
+                reply = content->valuestring;
+            }
+        }
+        // Fallback for Ollama native /api/chat shape
+        if (reply.empty()) {
+            cJSON *msg = cJSON_GetObjectItemCaseSensitive(j, "message");
+            cJSON *content = msg ? cJSON_GetObjectItemCaseSensitive(msg, "content") : nullptr;
+            if (cJSON_IsString(content) && content->valuestring) {
+                reply = content->valuestring;
+            }
+        }
+        cJSON_Delete(j);
+    }
+
+    if (reply.empty()) {
+        err_out = "Could not parse LLM response";
+    }
+    return reply;
+}
+
+void AiAgent::speakReplyIfEnabled(const std::string &reply_text)
+{
+    OsConfig cfg = ConfigStore::instance().get();
+    if (!cfg.tts_enabled || cfg.tts_url.empty() || reply_text.empty()) return;
+
+    setState(AiState::Speaking, "SPEAKING...");
+    std::string api_key = cfg.tts_api_key.empty() ? cfg.llm_api_key : cfg.tts_api_key;
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "model", cfg.tts_model.c_str());
+    cJSON_AddStringToObject(root, "voice", cfg.tts_voice.c_str());
+    cJSON_AddStringToObject(root, "input", reply_text.substr(0, 600).c_str());
+    cJSON_AddStringToObject(root, "response_format", "pcm");
+    char *body_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!body_str) return;
+
+    HttpAccum acc;
+    acc.max_bytes = 1024 * 1024; // up to 1 MB audio in PSRAM (~20s @ 24kHz mono)
+    esp_http_client_config_t hcfg = {};
+    hcfg.url = cfg.tts_url.c_str();
+    hcfg.method = HTTP_METHOD_POST;
+    hcfg.timeout_ms = 25000;
+    hcfg.event_handler = httpEventCb;
+    hcfg.user_data = &acc;
+    if (isHttpsUrl(cfg.tts_url)) {
+        hcfg.crt_bundle_attach = esp_crt_bundle_attach;
+    }
+
+    esp_http_client_handle_t client = esp_http_client_init(&hcfg);
+    if (client) {
+        esp_http_client_set_header(client, "Content-Type", "application/json");
+        if (!api_key.empty()) {
+            std::string auth = "Bearer " + api_key;
+            esp_http_client_set_header(client, "Authorization", auth.c_str());
+        }
+        esp_http_client_set_post_field(client, body_str, static_cast<int>(std::strlen(body_str)));
+        if (esp_http_client_perform(client) == ESP_OK && esp_http_client_get_status_code(client) == 200) {
+            if (!acc.body.empty()) {
+                AudioEngine::instance().playWavBuffer(acc.body.data(), acc.body.size());
+            }
+        }
+        esp_http_client_cleanup(client);
+    }
+    cJSON_free(body_str);
+}
+
+std::string AiAgent::querySync(const std::string &prompt, std::string *err_out)
+{
+    std::string actual_prompt = prompt;
+    std::string err;
+
+    if (!WifiRecon::instance().getStatus().sta_connected) {
+        err = "Connect Wi-Fi first via Web Portal (192.168.4.1) or USB CLI.";
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_status.state = AiState::Error;
+        s_status.status_text = "NO WI-FI";
+        s_status.last_error = err;
+        xSemaphoreGive(s_mux);
+        if (err_out) *err_out = err;
+        return {};
+    }
+
+    if (actual_prompt.rfind("__VOICE_WAV_INTERNAL__", 0) == 0) {
+        setState(AiState::Transcribing, "WHISPER STT...");
+        actual_prompt = transcribeWav(s_pending_wav, err);
+        s_pending_wav.clear();
+        if (actual_prompt.empty()) {
+            xSemaphoreTake(s_mux, portMAX_DELAY);
+            s_status.state = AiState::Error;
+            s_status.status_text = "STT FAILED";
+            s_status.last_error = err;
+            xSemaphoreGive(s_mux);
+            if (err_out) *err_out = err;
+            BoardHal::instance().haptic(HapticPattern::Error);
+            return {};
+        }
+    }
+
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_status.last_user = actual_prompt;
+    s_status.last_error.clear();
+    s_status.state = AiState::Thinking;
+    s_status.status_text = "GHOST THINKING...";
+    xSemaphoreGive(s_mux);
+
+    std::string reply = chatCompletion(actual_prompt, err);
+    if (reply.empty()) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_status.state = AiState::Error;
+        s_status.status_text = "AI ERROR";
+        s_status.last_error = err;
+        xSemaphoreGive(s_mux);
+        if (err_out) *err_out = err;
+        BoardHal::instance().haptic(HapticPattern::Error);
+        return {};
+    }
+
+    appendHistory("user", actual_prompt);
+    appendHistory("assistant", reply);
+
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_status.last_reply = reply;
+    s_status.state = AiState::Idle;
+    s_status.status_text = "READY";
+    xSemaphoreGive(s_mux);
+
+    BoardHal::instance().haptic(HapticPattern::Success);
+    speakReplyIfEnabled(reply);
+    setState(AiState::Idle, "READY");
+    return reply;
+}
+
+esp_err_t AiAgent::sendTextAsync(const std::string &prompt)
+{
+    if (prompt.empty() || s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
+    auto *job = new AsyncJob{false, prompt};
+    xTaskCreatePinnedToCore(aiWorkerTask, "ghost_ai", 12288, job, 3, nullptr, 0);
+    return ESP_OK;
+}
+
+esp_err_t AiAgent::startVoiceRecord()
+{
+    if (s_busy.load()) return ESP_ERR_INVALID_STATE;
+    esp_err_t err = AudioEngine::instance().startVoiceCapture();
+    if (err == ESP_OK) {
+        setState(AiState::Recording, "LISTENING...");
+        BoardHal::instance().haptic(HapticPattern::Click);
+    }
+    return err;
+}
+
+esp_err_t AiAgent::stopVoiceAndQueryAsync()
+{
+    if (!AudioEngine::instance().isVoiceCapturing()) return ESP_ERR_INVALID_STATE;
+    if (s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
+    s_pending_wav = AudioEngine::instance().stopVoiceCaptureAsWav();
+    if (s_pending_wav.empty()) {
+        s_busy.store(false);
+        setState(AiState::Error, "TOO SHORT");
+        return ESP_ERR_INVALID_SIZE;
+    }
+    auto *job = new AsyncJob{false, "__VOICE_WAV_INTERNAL__"};
+    xTaskCreatePinnedToCore(aiWorkerTask, "ghost_voice", 12288, job, 3, nullptr, 0);
+    return ESP_OK;
+}
+
+void AiAgent::cancelVoiceRecord()
+{
+    if (AudioEngine::instance().isVoiceCapturing()) {
+        (void)AudioEngine::instance().stopVoiceCaptureAsWav();
+        setState(AiState::Idle, "CANCELLED");
+    }
+}
+
+} // namespace cipher

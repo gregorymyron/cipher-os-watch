@@ -1,0 +1,54 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "esp_err.h"
+
+namespace cipher {
+
+struct BleDeviceInfo {
+    uint8_t addr[6] = {};
+    uint8_t addr_type = 0;
+    int8_t rssi = -100;
+    std::string name;
+    std::string fingerprint; // e.g., "AirTag/FindMy", "Flipper Zero", "Apple", "Tile", "ESP32"
+    uint16_t company_id = 0;
+    bool is_tracker = false;
+    int64_t last_seen_us = 0;
+    uint32_t seen_count = 0;
+
+    std::string addrStr() const;
+};
+
+class BleRadar {
+public:
+    static BleRadar &instance();
+
+    esp_err_t init();
+
+    // BLE Radar Scanner
+    esp_err_t startScan();
+    esp_err_t stopScan();
+    bool isScanning() const;
+    void clearDevices();
+    std::vector<BleDeviceInfo> getDevices() const;
+    int getTrackerCount() const;
+
+    // BLE HID Keyboard & Consumer Media Macro Pad (HOGP)
+    esp_err_t setHidAdvertising(bool enable);
+    bool isHidAdvertising() const;
+    bool isHidConnected() const;
+    esp_err_t sendKeyCombo(const std::string &combo); // e.g. "GUI+L", "CTRL+ALT+T", "MEDIA_PLAY"
+    esp_err_t sendText(const std::string &text);
+    esp_err_t runMacro(const std::string &type, const std::string &payload);
+
+    // Compact summary for AI telemetry
+    std::string getTelemetrySummary() const;
+
+private:
+    BleRadar() = default;
+};
+
+} // namespace cipher
