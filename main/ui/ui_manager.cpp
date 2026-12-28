@@ -5,6 +5,7 @@
 #include <ctime>
 
 #include "esp_lvgl_port.h"
+#include "esp_timer.h"
 #include "hal/board_hal.hpp"
 #include "services/ble_radar.hpp"
 #include "services/config_store.hpp"
@@ -30,7 +31,26 @@ lv_obj_t *s_flash_overlay = nullptr;
 int s_flash_mode = 0; // 0=off, 1=white, 2=red
 
 AppId s_current_app = AppId::Watchface;
+AppId s_back_target = AppId::Watchface;
 AppScreen s_active = {};
+int64_t s_nav_guard_until_us = 0;
+
+void waitAllIndevsRelease()
+{
+    for (lv_indev_t *d = lv_indev_get_next(nullptr); d != nullptr; d = lv_indev_get_next(d)) {
+        lv_indev_wait_release(d);
+    }
+}
+
+void asyncGoBack(void *)
+{
+    UiManager::instance().goBack();
+}
+
+void asyncOpenLauncher(void *)
+{
+    UiManager::instance().openApp(AppId::Launcher);
+}
 
 const char *appTitle(AppId id)
 {
@@ -58,22 +78,31 @@ void onTouchActivity(lv_event_t *)
 
 void onScreenGesture(lv_event_t *)
 {
+    if (UiManager::instance().isNavGuarded()) return;
     lv_indev_t *indev = lv_indev_active();
     if (!indev) return;
     lv_dir_t dir = lv_indev_get_gesture_dir(indev);
     if (dir == LV_DIR_RIGHT && s_current_app != AppId::Watchface) {
+        // Consume the rest of this swipe so lifting the finger cannot tap a button on the new screen
+        waitAllIndevsRelease();
+        s_nav_guard_until_us = esp_timer_get_time() + 450000LL;
         BoardHal::instance().haptic(HapticPattern::Click);
-        UiManager::instance().goBack();
+        lv_async_call(asyncGoBack, nullptr);
     } else if (dir == LV_DIR_LEFT && s_current_app == AppId::Watchface) {
+        waitAllIndevsRelease();
+        s_nav_guard_until_us = esp_timer_get_time() + 450000LL;
         BoardHal::instance().haptic(HapticPattern::Click);
-        UiManager::instance().openApp(AppId::Launcher);
+        lv_async_call(asyncOpenLauncher, nullptr);
     }
 }
 
 void onBackClick(lv_event_t *)
 {
+    if (UiManager::instance().isNavGuarded()) return;
+    waitAllIndevsRelease();
+    s_nav_guard_until_us = esp_timer_get_time() + 350000LL;
     BoardHal::instance().haptic(HapticPattern::Click);
-    UiManager::instance().goBack();
+    lv_async_call(asyncGoBack, nullptr);
 }
 
 void onFlashOverlayClick(lv_event_t *)
@@ -298,12 +327,23 @@ void UiManager::goBack()
     if (s_current_app == AppId::Launcher) {
         openApp(AppId::Watchface);
     } else if (s_current_app != AppId::Watchface) {
-        openApp(AppId::Launcher);
+        openApp(s_back_target);
     }
 }
 
 void UiManager::openApp(AppId app)
 {
+    if (app != AppId::Watchface && app != AppId::Launcher) {
+        if (s_current_app == AppId::Watchface) {
+            s_back_target = AppId::Watchface;
+        } else if (s_current_app == AppId::Launcher) {
+            s_back_target = AppId::Launcher;
+        }
+    }
+
+    waitAllIndevsRelease();
+    s_nav_guard_until_us = esp_timer_get_time() + 420000LL;
+
     clearActiveApp();
     s_current_app = app;
 
@@ -312,7 +352,10 @@ void UiManager::openApp(AppId app)
         lv_obj_add_flag(s_back_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 2, 0);
     } else {
-        lv_label_set_text(s_back_lbl, (app == AppId::Launcher) ? "< HOME" : "< APPS");
+        const char *blbl = (app == AppId::Launcher || s_back_target == AppId::Watchface)
+                               ? "< HOME"
+                               : "< APPS";
+        lv_label_set_text(s_back_lbl, blbl);
         lv_obj_remove_flag(s_back_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 80, 0);
     }
@@ -342,6 +385,11 @@ void UiManager::refreshTheme()
 }
 
 AppId UiManager::currentApp() const { return s_current_app; }
+
+bool UiManager::isNavGuarded() const
+{
+    return esp_timer_get_time() < s_nav_guard_until_us;
+}
 
 void UiManager::showToast(const std::string &msg, uint32_t color_hex)
 {

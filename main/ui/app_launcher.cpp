@@ -30,6 +30,8 @@ constexpr AppTile TILES[] = {
 
 void onTileClick(lv_event_t *e)
 {
+    if (UiManager::instance().isNavGuarded()) return;
+    if (lv_indev_t *d = lv_indev_active()) lv_indev_wait_release(d);
     auto app = static_cast<AppId>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
     BoardHal::instance().haptic(HapticPattern::Click);
     UiManager::instance().openApp(app);

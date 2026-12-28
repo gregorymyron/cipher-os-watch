@@ -101,6 +101,8 @@ void computeMoonPhase(time_t now, float &out_age_days, int &out_illum_pct, const
 
 void onDockBtn(lv_event_t *e)
 {
+    if (UiManager::instance().isNavGuarded()) return;
+    if (lv_indev_t *d = lv_indev_active()) lv_indev_wait_release(d);
     auto app = static_cast<AppId>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
     BoardHal::instance().haptic(HapticPattern::Click);
     UiManager::instance().openApp(app);
@@ -108,6 +110,7 @@ void onDockBtn(lv_event_t *e)
 
 void onCycleFace(lv_event_t *)
 {
+    if (UiManager::instance().isNavGuarded()) return;
     BoardHal::instance().haptic(HapticPattern::Click);
     auto cfg = ConfigStore::instance().get();
     cfg.watchface_idx = (cfg.watchface_idx + 1) % 5;
@@ -118,6 +121,7 @@ void onCycleFace(lv_event_t *)
 
 void onPetTap(lv_event_t *)
 {
+    if (UiManager::instance().isNavGuarded()) return;
     BoardHal::instance().haptic(HapticPattern::Success);
     AudioEngine::instance().playBeepAsync(880.0f, 55);
     AudioEngine::instance().playBeepAsync(1174.0f, 70);

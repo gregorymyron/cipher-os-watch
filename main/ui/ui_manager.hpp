@@ -34,6 +34,7 @@ public:
     void openApp(AppId app);
     void goBack();
     AppId currentApp() const;
+    bool isNavGuarded() const;
     void showToast(const std::string &msg, uint32_t color_hex = 0x00F0FF);
     void toggleFlashlightOverlay();
     void refreshTheme();

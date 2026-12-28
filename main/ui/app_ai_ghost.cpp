@@ -173,6 +173,7 @@ void refreshAiUi(lv_timer_t *)
 
 void onTalkClick(lv_event_t *)
 {
+    if (UiManager::instance().isNavGuarded()) return;
     if (!WifiRecon::instance().getStatus().sta_connected) {
         BoardHal::instance().haptic(HapticPattern::Click);
         UiManager::instance().openApp(AppId::WifiRecon);
@@ -203,6 +204,7 @@ void onCancelRecClick(lv_event_t *)
 
 void onToggleTts(lv_event_t *)
 {
+    if (UiManager::instance().isNavGuarded()) return;
     BoardHal::instance().haptic(HapticPattern::Click);
     auto cfg = ConfigStore::instance().get();
     cfg.tts_enabled = !cfg.tts_enabled;
@@ -212,6 +214,7 @@ void onToggleTts(lv_event_t *)
 
 void onClearClick(lv_event_t *)
 {
+    if (UiManager::instance().isNavGuarded()) return;
     BoardHal::instance().haptic(HapticPattern::Click);
     AiAgent::instance().clearHistory();
     s_last_rendered.clear();
@@ -221,12 +224,14 @@ void onClearClick(lv_event_t *)
 
 void onTypeClick(lv_event_t *)
 {
+    if (UiManager::instance().isNavGuarded()) return;
     BoardHal::instance().haptic(HapticPattern::Click);
     openKeyboard();
 }
 
 void onQuickPromptClick(lv_event_t *e)
 {
+    if (UiManager::instance().isNavGuarded()) return;
     const char *prompt = static_cast<const char *>(lv_event_get_user_data(e));
     if (!prompt) return;
     BoardHal::instance().haptic(HapticPattern::Click);
