@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include "lvgl.h"
 
@@ -22,6 +23,53 @@ constexpr int SCREEN_W      = 410;
 constexpr int SCREEN_H      = 502;
 constexpr int STATUS_BAR_H  = 38;
 constexpr int BODY_H        = SCREEN_H - STATUS_BAR_H;
+
+inline std::atomic<int> &activeThemeStorage()
+{
+    static std::atomic<int> idx{0};
+    return idx;
+}
+
+inline void setThemeIdx(int idx)
+{
+    if (idx < 0 || idx > 3) idx = 0;
+    activeThemeStorage().store(idx);
+}
+
+inline int getThemeIdx()
+{
+    return activeThemeStorage().load();
+}
+
+inline const char *themeName(int idx)
+{
+    switch (idx) {
+        case 1: return "MATRIX EMERALD";
+        case 2: return "CRIMSON GHOST";
+        case 3: return "ULTRAVIOLET";
+        default: return "CYBER CYAN";
+    }
+}
+
+inline uint32_t accentPrimary()
+{
+    switch (activeThemeStorage().load()) {
+        case 1: return 0x00FF77;
+        case 2: return 0xFF2A55;
+        case 3: return 0xC46BFF;
+        default: return COL_CYAN;
+    }
+}
+
+inline uint32_t accentSecondary()
+{
+    switch (activeThemeStorage().load()) {
+        case 1: return 0x88FFBB;
+        case 2: return 0xFFB000;
+        case 3: return 0x00F0FF;
+        default: return COL_GREEN;
+    }
+}
 
 inline lv_obj_t *makeLabel(lv_obj_t *parent, const char *text,
                            const lv_font_t *font = &lv_font_montserrat_16,

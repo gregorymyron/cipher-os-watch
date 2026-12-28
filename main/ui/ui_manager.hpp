@@ -17,6 +17,7 @@ enum class AppId {
     FileVault,
     Toolkit,
     Settings,
+    Arcade,
 };
 
 struct AppScreen {
@@ -35,6 +36,7 @@ public:
     AppId currentApp() const;
     void showToast(const std::string &msg, uint32_t color_hex = 0x00F0FF);
     void toggleFlashlightOverlay();
+    void refreshTheme();
 
 private:
     UiManager() = default;
@@ -53,5 +55,6 @@ AppScreen buildPwrSysApp(lv_obj_t *parent);
 AppScreen buildFileVaultApp(lv_obj_t *parent);
 AppScreen buildToolkitApp(lv_obj_t *parent);
 AppScreen buildSettingsApp(lv_obj_t *parent);
+AppScreen buildArcadeApp(lv_obj_t *parent);
 
 } // namespace cipher::ui

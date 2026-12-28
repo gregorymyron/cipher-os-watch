@@ -7,6 +7,7 @@
 #include "esp_lvgl_port.h"
 #include "hal/board_hal.hpp"
 #include "services/ble_radar.hpp"
+#include "services/config_store.hpp"
 #include "services/wifi_recon.hpp"
 
 namespace cipher::ui {
@@ -39,12 +40,13 @@ const char *appTitle(AppId id)
         case AppId::AiGhost:   return "GHOST AI";
         case AppId::WifiRecon: return "WI-FI RECON";
         case AppId::BleRadar:  return "BLUETOOTH";
-        case AppId::AudioLab:  return "AUDIO LAB";
-        case AppId::ImuLab:    return "MOTION / IMU";
+        case AppId::AudioLab:  return "AUDIO + SYNTH";
+        case AppId::ImuLab:    return "MOTION / LEVEL";
         case AppId::PwrSys:    return "HARDWARE";
         case AppId::FileVault: return "FILES";
         case AppId::Toolkit:   return "TOOLS";
         case AppId::Settings:  return "SETUP & HELP";
+        case AppId::Arcade:    return "NEON ARCADE";
     }
     return "CIPHER//OS";
 }
@@ -161,6 +163,7 @@ UiManager &UiManager::instance()
 
 void UiManager::init(lv_display_t *disp)
 {
+    setThemeIdx(ConfigStore::instance().get().theme_idx);
     lvgl_port_lock(0);
     s_root_screen = lv_display_get_screen_active(disp);
     lv_obj_set_style_bg_color(s_root_screen, lv_color_hex(COL_BG), LV_PART_MAIN);
@@ -170,6 +173,7 @@ void UiManager::init(lv_display_t *disp)
     lv_obj_add_event_cb(s_root_screen, onScreenGesture, LV_EVENT_GESTURE, nullptr);
 
     buildShell();
+    refreshTheme();
     lv_timer_create(statusBarTimerCb, 1000, nullptr);
     statusBarTimerCb(nullptr);
     openApp(AppId::Watchface);
@@ -313,7 +317,16 @@ void UiManager::openApp(AppId app)
         case AppId::FileVault: s_active = buildFileVaultApp(s_body); break;
         case AppId::Toolkit:   s_active = buildToolkitApp(s_body); break;
         case AppId::Settings:  s_active = buildSettingsApp(s_body); break;
+        case AppId::Arcade:    s_active = buildArcadeApp(s_body); break;
     }
+}
+
+void UiManager::refreshTheme()
+{
+    uint32_t acc = accentPrimary();
+    if (s_title_lbl) lv_obj_set_style_text_color(s_title_lbl, lv_color_hex(acc), LV_PART_MAIN);
+    if (s_back_btn) lv_obj_set_style_border_color(s_back_btn, lv_color_hex(acc), LV_PART_MAIN);
+    if (s_back_lbl) lv_obj_set_style_text_color(s_back_lbl, lv_color_hex(acc), LV_PART_MAIN);
 }
 
 AppId UiManager::currentApp() const { return s_current_app; }

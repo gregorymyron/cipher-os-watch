@@ -3,6 +3,7 @@ idf_component_register(
         "main.cpp"
         "hal/board_hal.cpp"
         "services/config_store.cpp"
+        "services/data_sync.cpp"
         "services/totp_engine.cpp"
         "services/wifi_recon.cpp"
         "services/ble_radar.cpp"
@@ -22,6 +23,7 @@ idf_component_register(
         "ui/app_file_vault.cpp"
         "ui/app_toolkit.cpp"
         "ui/app_settings.cpp"
+        "ui/app_arcade.cpp"
     INCLUDE_DIRS
         "."
     REQUIRES

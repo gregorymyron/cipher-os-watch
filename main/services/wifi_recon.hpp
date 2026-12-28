@@ -55,6 +55,7 @@ public:
 
     esp_err_t init();
     esp_err_t applyConfig();
+    void applyConfigAsync();
     esp_err_t connectSta(const std::string &ssid, const std::string &pass);
     esp_err_t setApEnabled(bool enable);
 

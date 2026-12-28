@@ -104,6 +104,8 @@ public:
     // IMU controls
     void resetSteps();
     void resetPeakG();
+    void setImuCalibrationOffsets(float pitch_off, float roll_off);
+    bool calibrateImuLevel(float &out_pitch_off, float &out_roll_off);
 
     // Haptics (GPIO18)
     void haptic(HapticPattern pattern);

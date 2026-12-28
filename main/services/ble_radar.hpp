@@ -43,6 +43,9 @@ public:
     esp_err_t sendKeyCombo(const std::string &combo); // e.g. "GUI+L", "CTRL+ALT+T", "MEDIA_PLAY"
     esp_err_t sendText(const std::string &text);
     esp_err_t runMacro(const std::string &type, const std::string &payload);
+    esp_err_t sendMouseMove(int8_t dx, int8_t dy, uint8_t buttons = 0, int8_t wheel = 0);
+    esp_err_t sendMouseClick(uint8_t button_mask); // 0x01=Left, 0x02=Right
+    esp_err_t sendCameraShutter();
 
     // Compact summary for AI telemetry
     std::string getTelemetrySummary() const;

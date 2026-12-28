@@ -14,6 +14,7 @@
 #include "services/audio_engine.hpp"
 #include "services/ble_radar.hpp"
 #include "services/config_store.hpp"
+#include "services/data_sync.hpp"
 #include "services/usb_shell.hpp"
 #include "services/web_portal.hpp"
 #include "services/wifi_recon.hpp"
@@ -45,7 +46,7 @@ void showSplash(lv_display_t *disp)
     lv_obj_t *brand = cipher::ui::makeLabel(s_splash, "CIPHER//OS", &lv_font_montserrat_36, cipher::ui::COL_CYAN);
     lv_obj_align(brand, LV_ALIGN_CENTER, 0, -90);
 
-    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK WATCH  v1.0",
+    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK WATCH  v2.0",
                                           &lv_font_montserrat_14, cipher::ui::COL_GREEN);
     lv_obj_align(sub, LV_ALIGN_CENTER, 0, -44);
 
@@ -105,10 +106,10 @@ extern "C" void app_main(void)
 
     const lvgl_port_cfg_t lvgl_cfg = {
         .task_priority = 4,
-        .task_stack = 16 * 1024,
+        .task_stack = 10 * 1024,
         .task_affinity = -1,
         .task_max_sleep_ms = 50,
-        .task_stack_caps = MALLOC_CAP_DEFAULT,
+        .task_stack_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
         .timer_period_ms = 5,
     };
 
@@ -142,6 +143,9 @@ extern "C" void app_main(void)
     // Initialize BLE controller BEFORE Wi-Fi so BT gets a contiguous internal DRAM block
     setSplashProgress("STARTING BLE RADAR + HID DECK...", 66);
     cipher::BleRadar::instance().init();
+
+    setSplashProgress("STARTING INTEL + WEATHER SYNC...", 72);
+    cipher::DataSync::instance().init();
 
     setSplashProgress("STARTING WI-FI RECON + AP...", 78);
     cipher::WifiRecon::instance().init();

@@ -1,13 +1,16 @@
 #include "services/config_store.hpp"
 
-#include <cstdlib>
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -22,13 +25,14 @@ constexpr char NVS_NS[] = "cipher_cfg";
 constexpr char NVS_KEY_JSON[] = "cfg_json";
 
 SemaphoreHandle_t s_mux = nullptr;
+SemaphoreHandle_t s_save_sem = nullptr;
+TaskHandle_t s_saver_task = nullptr;
 OsConfig s_cfg;
 
 void readStr(cJSON *root, const char *key, std::string &dst)
 {
     cJSON *item = cJSON_GetObjectItemCaseSensitive(root, key);
     if (cJSON_IsString(item) && item->valuestring) {
-        // Ignore masked placeholder so saving partial forms never wipes keys
         if (std::strcmp(item->valuestring, "********") != 0) {
             dst = item->valuestring;
         }
@@ -59,6 +63,11 @@ void readFloat(cJSON *root, const char *key, float &dst)
     }
 }
 
+void saverTaskEntry(void *arg)
+{
+    static_cast<ConfigStore *>(arg)->saverTaskLoop();
+}
+
 } // namespace
 
 ConfigStore &ConfigStore::instance()
@@ -74,11 +83,11 @@ void ConfigStore::loadDefaults()
         {"Demo Vault", "CIPHER", "JBSWY3DPEHPK3PXP"},
     };
     s_cfg.ble_macros = {
+        {"Camera Snap",  "combo", "MEDIA_VOL_UP"},
+        {"Play / Pause", "combo", "MEDIA_PLAY"},
+        {"Next Track",   "combo", "MEDIA_NEXT"},
         {"Lock Screen",  "combo", "GUI+L"},
         {"Open Term",    "combo", "CTRL+ALT+T"},
-        {"Play/Pause",   "combo", "MEDIA_PLAY"},
-        {"Vol Up",       "combo", "MEDIA_VOL_UP"},
-        {"Vol Down",     "combo", "MEDIA_VOL_DN"},
         {"Whoami + IP",  "text",  "whoami && ip a\n"},
     };
 }
@@ -86,6 +95,16 @@ void ConfigStore::loadDefaults()
 esp_err_t ConfigStore::load()
 {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (!s_save_sem) s_save_sem = xSemaphoreCreateBinary();
+
+    // Dedicated INTERNAL-RAM stack task for ALL NVS/SPI-flash writes!
+    // Prevents ESP-IDF cache-disable panic when save() is called from PSRAM-stacked LVGL or httpd tasks.
+    if (!s_saver_task) {
+        xTaskCreatePinnedToCoreWithCaps(
+            saverTaskEntry, "nvs_saver", 4096, this, 4, &s_saver_task, 0,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+
     xSemaphoreTake(s_mux, portMAX_DELAY);
     loadDefaults();
     xSemaphoreGive(s_mux);
@@ -103,7 +122,6 @@ esp_err_t ConfigStore::load()
         nvs_close(h);
     }
 
-    // Also check SD card override file: /sdcard/cipher_os/config.json
     if (BoardHal::instance().getStorage().sd_mounted) {
         FILE *f = std::fopen("/sdcard/cipher_os/config.json", "rb");
         if (f) {
@@ -114,7 +132,7 @@ esp_err_t ConfigStore::load()
                 std::string sd_json(static_cast<size_t>(sz), '\0');
                 if (std::fread(sd_json.data(), 1, static_cast<size_t>(sz), f) == static_cast<size_t>(sz)) {
                     if (applyJson(sd_json)) {
-                        ESP_LOGI(TAG, "Loaded config overrides from /sdcard/cipher_os/config.json");
+                        ESP_LOGI(TAG, "Loaded overrides from /sdcard/cipher_os/config.json");
                         loaded_nvs = true;
                     }
                 }
@@ -124,12 +142,12 @@ esp_err_t ConfigStore::load()
     }
 
     applyRuntimeSettings();
-    ESP_LOGI(TAG, "Config ready (loaded=%d, ssid='%s', llm_model='%s')",
+    ESP_LOGI(TAG, "Config ready (loaded=%d, ssid='%s', model='%s')",
              loaded_nvs, s_cfg.wifi_ssid.c_str(), s_cfg.llm_model.c_str());
     return ESP_OK;
 }
 
-esp_err_t ConfigStore::save()
+void ConfigStore::commitToFlashNow()
 {
     std::string json = toJson(false);
 
@@ -142,8 +160,12 @@ esp_err_t ConfigStore::save()
         }
         nvs_close(h);
     }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "NVS commit failed: %s", esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "Config committed to NVS (%u bytes)", static_cast<unsigned>(json.size()));
+    }
 
-    // Mirror to SD card if mounted for easy offline editing
     if (BoardHal::instance().getStorage().sd_mounted) {
         FILE *f = std::fopen("/sdcard/cipher_os/config.json", "wb");
         if (f) {
@@ -151,9 +173,29 @@ esp_err_t ConfigStore::save()
             std::fclose(f);
         }
     }
+}
 
+void ConfigStore::saverTaskLoop()
+{
+    while (true) {
+        if (xSemaphoreTake(s_save_sem, portMAX_DELAY) == pdTRUE) {
+            // Brief debounce so rapid slider drags coalesce into one flash write
+            vTaskDelay(pdMS_TO_TICKS(150));
+            while (xSemaphoreTake(s_save_sem, 0) == pdTRUE) {}
+            commitToFlashNow();
+        }
+    }
+}
+
+esp_err_t ConfigStore::save()
+{
     applyRuntimeSettings();
-    return err;
+    if (s_save_sem) {
+        xSemaphoreGive(s_save_sem);
+        return ESP_OK;
+    }
+    commitToFlashNow();
+    return ESP_OK;
 }
 
 void ConfigStore::applyRuntimeSettings()
@@ -167,6 +209,7 @@ void ConfigStore::applyRuntimeSettings()
     hal.setSleepTimeoutSec(c.sleep_timeout_sec);
     hal.setWristWakeEnabled(c.wrist_wake);
     hal.setDoubleShakeEnabled(c.shake_to_ai);
+    hal.setImuCalibrationOffsets(c.imu_pitch_offset, c.imu_roll_offset);
 }
 
 OsConfig ConfigStore::get() const
@@ -213,6 +256,9 @@ std::string ConfigStore::toJson(bool mask_secrets) const
     cJSON_AddStringToObject(root, "tts_voice", c.tts_voice.c_str());
     cJSON_AddBoolToObject(root, "tts_enabled", c.tts_enabled);
 
+    cJSON_AddStringToObject(root, "webhook_url", c.webhook_url.c_str());
+    cJSON_AddBoolToObject(root, "auto_upload_intel", c.auto_upload_intel);
+
     cJSON_AddStringToObject(root, "timezone", c.timezone.c_str());
     cJSON_AddNumberToObject(root, "brightness", c.brightness);
     cJSON_AddNumberToObject(root, "sleep_timeout_sec", c.sleep_timeout_sec);
@@ -220,6 +266,12 @@ std::string ConfigStore::toJson(bool mask_secrets) const
     cJSON_AddBoolToObject(root, "shake_to_ai", c.shake_to_ai);
     cJSON_AddBoolToObject(root, "deauth_ids_alert", c.deauth_ids_alert);
     cJSON_AddNumberToObject(root, "speaker_volume", c.speaker_volume);
+    cJSON_AddNumberToObject(root, "watchface_idx", c.watchface_idx);
+    cJSON_AddNumberToObject(root, "theme_idx", c.theme_idx);
+    cJSON_AddBoolToObject(root, "weather_fahrenheit", c.weather_fahrenheit);
+    cJSON_AddNumberToObject(root, "imu_pitch_offset", c.imu_pitch_offset);
+    cJSON_AddNumberToObject(root, "imu_roll_offset", c.imu_roll_offset);
+    cJSON_AddNumberToObject(root, "arcade_high_score", c.arcade_high_score);
 
     cJSON *totp_arr = cJSON_AddArrayToObject(root, "totp_accounts");
     for (const auto &acc : c.totp_accounts) {
@@ -279,6 +331,9 @@ bool ConfigStore::applyJson(const std::string &json_str)
     readStr(root, "tts_voice", s_cfg.tts_voice);
     readBool(root, "tts_enabled", s_cfg.tts_enabled);
 
+    readStr(root, "webhook_url", s_cfg.webhook_url);
+    readBool(root, "auto_upload_intel", s_cfg.auto_upload_intel);
+
     readStr(root, "timezone", s_cfg.timezone);
     readInt(root, "brightness", s_cfg.brightness);
     readInt(root, "sleep_timeout_sec", s_cfg.sleep_timeout_sec);
@@ -286,6 +341,12 @@ bool ConfigStore::applyJson(const std::string &json_str)
     readBool(root, "shake_to_ai", s_cfg.shake_to_ai);
     readBool(root, "deauth_ids_alert", s_cfg.deauth_ids_alert);
     readInt(root, "speaker_volume", s_cfg.speaker_volume);
+    readInt(root, "watchface_idx", s_cfg.watchface_idx);
+    readInt(root, "theme_idx", s_cfg.theme_idx);
+    readBool(root, "weather_fahrenheit", s_cfg.weather_fahrenheit);
+    readFloat(root, "imu_pitch_offset", s_cfg.imu_pitch_offset);
+    readFloat(root, "imu_roll_offset", s_cfg.imu_roll_offset);
+    readInt(root, "arcade_high_score", s_cfg.arcade_high_score);
 
     cJSON *totp_arr = cJSON_GetObjectItemCaseSensitive(root, "totp_accounts");
     if (cJSON_IsArray(totp_arr)) {

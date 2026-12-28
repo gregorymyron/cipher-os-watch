@@ -39,19 +39,23 @@ struct OsConfig {
     int max_tokens = 320;
     bool inject_telemetry = true;
 
-    // Voice STT (Whisper-compatible endpoint, optional; defaults to llm_api_key if stt_api_key empty)
+    // Voice STT (Whisper-compatible)
     std::string stt_url = "https://api.openai.com/v1/audio/transcriptions";
     std::string stt_api_key;
     std::string stt_model = "whisper-1";
 
-    // Voice TTS (OpenAI /v1/audio/speech compatible returning PCM/WAV, optional)
+    // Voice TTS (OpenAI /v1/audio/speech compatible returning PCM/WAV)
     std::string tts_url = "https://api.openai.com/v1/audio/speech";
     std::string tts_api_key;
     std::string tts_model = "tts-1";
     std::string tts_voice = "onyx";
     bool tts_enabled = false;
 
-    // Watch Preferences
+    // Auto-Upload Intel Pipeline (Discord Webhook, ntfy.sh, or Custom JSON HTTP POST)
+    std::string webhook_url;
+    bool auto_upload_intel = true;
+
+    // Watch Preferences & Appearance
     std::string timezone = "PST8PDT,M3.2.0,M11.1.0";
     int brightness = 85;
     int sleep_timeout_sec = 90;
@@ -59,6 +63,14 @@ struct OsConfig {
     bool shake_to_ai = false;
     bool deauth_ids_alert = true;
     int speaker_volume = 80;
+    int watchface_idx = 0;   // 0=CyberHUD, 1=Analog, 2=MatrixRain, 3=MoonOrrery
+    int theme_idx = 0;       // 0=Cyan, 1=Emerald, 2=Crimson, 3=Ultraviolet
+    bool weather_fahrenheit = true;
+
+    // Persistent IMU Level Calibration Offsets & Arcade High Score
+    float imu_pitch_offset = 0.0f;
+    float imu_roll_offset = 0.0f;
+    int arcade_high_score = 0;
 
     std::vector<TotpAccount> totp_accounts;
     std::vector<BleMacro> ble_macros;
@@ -69,19 +81,23 @@ public:
     static ConfigStore &instance();
 
     esp_err_t load();
+    // Thread-safe & PSRAM-stack-safe: dispatches NVS write to a dedicated internal-RAM saver task
     esp_err_t save();
 
     OsConfig get() const;
     void update(const OsConfig &cfg);
 
-    // JSON serialization/deserialization (used by Web Portal & SD card import/export)
     std::string toJson(bool mask_secrets = false) const;
     bool applyJson(const std::string &json_str);
+
+    // Internal-RAM saver task loop (never call directly)
+    void saverTaskLoop();
 
 private:
     ConfigStore() = default;
     void loadDefaults();
     void applyRuntimeSettings();
+    void commitToFlashNow();
 };
 
 } // namespace cipher

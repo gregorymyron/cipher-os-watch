@@ -16,15 +16,16 @@ struct AppTile {
 };
 
 constexpr AppTile TILES[] = {
-    {AppId::AiGhost,   "GHOST AI",    "Your Unchained AI",    COL_PURPLE},
-    {AppId::Settings,  "SETUP & HELP","Wi-Fi, AI & Controls", COL_CYAN},
-    {AppId::WifiRecon, "WI-FI RECON", "Scanner + IDS + PCAP", COL_GREEN},
-    {AppId::BleRadar,  "BLUETOOTH",   "Radar + BT Keyboard",  COL_AMBER},
-    {AppId::AudioLab,  "AUDIO LAB",   "Mic FFT + Voice Rec",  COL_CYAN},
-    {AppId::ImuLab,    "MOTION",      "Level + 6-Axis IMU",   COL_GREEN},
+    {AppId::AiGhost,   "GHOST AI",    "Unchained Voice AI",   COL_PURPLE},
+    {AppId::Arcade,    "NEON ARCADE", "Tilt Brick Breaker",   COL_RED},
+    {AppId::WifiRecon, "WI-FI RECON", "Scan + IDS + PCAP",    COL_GREEN},
+    {AppId::BleRadar,  "BLUETOOTH",   "Cam + Trackpad + Rad", COL_AMBER},
+    {AppId::AudioLab,  "AUDIO SYNTH", "Visualizer + Synth",   COL_CYAN},
+    {AppId::ImuLab,    "MOTION",      "Zero-Cal Level + IMU", COL_GREEN},
+    {AppId::Settings,  "SETUP & HELP","Faces, Theme, Wi-Fi",  COL_CYAN},
     {AppId::PwrSys,    "HARDWARE",    "Battery + I2C + Buzz", COL_AMBER},
     {AppId::Toolkit,   "TOOLS",       "2FA + Torch + Timer",  COL_RED},
-    {AppId::FileVault, "FILES",       "SD Vault + WAV Play",  COL_CYAN},
+    {AppId::FileVault, "FILES",       "Vault + Intel + WAV",  COL_CYAN},
 };
 
 void onTileClick(lv_event_t *e)
@@ -72,17 +73,17 @@ AppScreen buildLauncherApp(lv_obj_t *parent)
     lv_slider_set_range(slider, 10, 100);
     lv_slider_set_value(slider, BoardHal::instance().getBrightness(), LV_ANIM_OFF);
     lv_obj_set_style_bg_color(slider, lv_color_hex(0x1B2738), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(slider, lv_color_hex(COL_CYAN), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(accentPrimary()), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(slider, lv_color_hex(COL_TEXT), LV_PART_KNOB);
     lv_obj_add_event_cb(slider, onBrightnessChange, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_event_cb(slider, onBrightnessRelease, LV_EVENT_RELEASED, nullptr);
 
-    // 2-Column App Matrix
+    // 2-Column App Matrix (10 balanced tiles)
     constexpr int CARD_W = 186;
-    constexpr int CARD_H = 84;
+    constexpr int CARD_H = 82;
     constexpr int GAP_X  = 14;
-    constexpr int GAP_Y  = 12;
-    int start_y = 64;
+    constexpr int GAP_Y  = 10;
+    int start_y = 62;
 
     for (size_t i = 0; i < sizeof(TILES) / sizeof(TILES[0]); ++i) {
         int col = static_cast<int>(i % 2);

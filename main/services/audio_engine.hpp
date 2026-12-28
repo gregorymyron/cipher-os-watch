@@ -47,13 +47,15 @@ public:
 
     // Playback (ES8311 DAC + NS4150B Speaker Amp)
     esp_err_t playTone(float freq_hz, int duration_ms);
+    void playBeepAsync(float freq_hz, int duration_ms);
     esp_err_t playChime(bool ascending = true);
     esp_err_t playPcm16Mono(const int16_t *samples, size_t count, uint32_t sample_rate);
     esp_err_t playWavBuffer(const uint8_t *data, size_t len);
     esp_err_t playWavFile(const std::string &path);
 
-    // Internal worker task
+    // Internal worker tasks
     void captureWorkerLoop();
+    void beepWorkerLoop();
 
 private:
     AudioEngine() = default;

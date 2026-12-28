@@ -22,6 +22,7 @@
 
 #include "hal/board_hal.hpp"
 #include "services/config_store.hpp"
+#include "services/data_sync.hpp"
 
 namespace cipher {
 
@@ -87,6 +88,11 @@ char s_last_probe[33] = {};
 QueueHandle_t s_pcap_q = nullptr;
 TaskHandle_t s_sniffer_task = nullptr;
 bool s_sntp_started = false;
+bool s_wifi_started = false;
+wifi_mode_t s_applied_mode = WIFI_MODE_NULL;
+std::string s_applied_ap_ssid;
+std::string s_applied_ap_pass;
+std::atomic<bool> s_apply_pending{false};
 
 void onSntpSync(struct timeval *)
 {
@@ -138,6 +144,7 @@ void wifiEventHandler(void *, esp_event_base_t base, int32_t id, void *data)
         }
         xSemaphoreGive(s_mux);
         ESP_LOGI(TAG, "STA connected: IP=%s", ip_buf);
+        DataSync::instance().notifyWifiConnected();
 
         if (!s_sntp_started) {
             s_sntp_started = true;
@@ -272,45 +279,110 @@ esp_err_t WifiRecon::init()
 
 esp_err_t WifiRecon::applyConfig()
 {
+    if (!s_status.initialized) return ESP_ERR_INVALID_STATE;
+    if (s_sniffer_active.load()) {
+        stopSniffer();
+    }
+    if (s_scanning.load()) {
+        esp_wifi_scan_stop();
+    }
+
     OsConfig cfg = ConfigStore::instance().get();
 
     wifi_mode_t mode = cfg.ap_always_on ? WIFI_MODE_APSTA : WIFI_MODE_STA;
     if (cfg.wifi_ssid.empty()) {
         mode = WIFI_MODE_APSTA; // Keep AP up when no STA configured
     }
-    ESP_ERROR_CHECK(esp_wifi_set_mode(mode));
 
-    if (mode == WIFI_MODE_APSTA || mode == WIFI_MODE_AP) {
-        wifi_config_t ap_cfg = {};
-        strlcpy(reinterpret_cast<char *>(ap_cfg.ap.ssid), cfg.ap_ssid.c_str(), sizeof(ap_cfg.ap.ssid));
-        ap_cfg.ap.ssid_len = static_cast<uint8_t>(std::min<size_t>(cfg.ap_ssid.size(), 32));
-        strlcpy(reinterpret_cast<char *>(ap_cfg.ap.password), cfg.ap_pass.c_str(), sizeof(ap_cfg.ap.password));
-        ap_cfg.ap.channel = 6;
-        ap_cfg.ap.max_connection = 4;
-        ap_cfg.ap.authmode = (cfg.ap_pass.size() >= 8) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
-        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
-        xSemaphoreTake(s_mux, portMAX_DELAY);
-        s_status.ap_ssid = cfg.ap_ssid;
-        xSemaphoreGive(s_mux);
+    esp_err_t err = ESP_OK;
+    if (!s_wifi_started || mode != s_applied_mode) {
+        err = esp_wifi_set_mode(mode);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "esp_wifi_set_mode failed: %s", esp_err_to_name(err));
+            return err;
+        }
+        s_applied_mode = mode;
     }
 
-    wifi_config_t sta_cfg = {};
+    if (mode == WIFI_MODE_APSTA || mode == WIFI_MODE_AP) {
+        std::string ap_ssid = cfg.ap_ssid.empty() ? "CIPHER-WATCH" : cfg.ap_ssid;
+        if (!s_wifi_started || ap_ssid != s_applied_ap_ssid || cfg.ap_pass != s_applied_ap_pass) {
+            wifi_config_t ap_cfg = {};
+            strlcpy(reinterpret_cast<char *>(ap_cfg.ap.ssid), ap_ssid.c_str(), sizeof(ap_cfg.ap.ssid));
+            ap_cfg.ap.ssid_len = static_cast<uint8_t>(std::min<size_t>(ap_ssid.size(), 32));
+            if (cfg.ap_pass.size() >= 8) {
+                strlcpy(reinterpret_cast<char *>(ap_cfg.ap.password), cfg.ap_pass.c_str(), sizeof(ap_cfg.ap.password));
+                ap_cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
+            } else {
+                ap_cfg.ap.password[0] = '\0';
+                ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+            }
+            ap_cfg.ap.channel = 6;
+            ap_cfg.ap.max_connection = 4;
+            err = esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "esp_wifi_set_config(AP) failed: %s", esp_err_to_name(err));
+            } else {
+                s_applied_ap_ssid = ap_ssid;
+                s_applied_ap_pass = cfg.ap_pass;
+                xSemaphoreTake(s_mux, portMAX_DELAY);
+                s_status.ap_ssid = ap_ssid;
+                xSemaphoreGive(s_mux);
+            }
+        }
+    }
+
     if (!cfg.wifi_ssid.empty()) {
+        esp_wifi_disconnect();
+        wifi_config_t sta_cfg = {};
         strlcpy(reinterpret_cast<char *>(sta_cfg.sta.ssid), cfg.wifi_ssid.c_str(), sizeof(sta_cfg.sta.ssid));
         strlcpy(reinterpret_cast<char *>(sta_cfg.sta.password), cfg.wifi_pass.c_str(), sizeof(sta_cfg.sta.password));
         sta_cfg.sta.threshold.authmode = cfg.wifi_pass.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA_PSK;
-        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta_cfg));
+        err = esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "esp_wifi_set_config(STA) failed: %s", esp_err_to_name(err));
+        } else {
+            xSemaphoreTake(s_mux, portMAX_DELAY);
+            s_status.sta_ssid = cfg.wifi_ssid;
+            xSemaphoreGive(s_mux);
+        }
+    } else if (s_wifi_started) {
+        esp_wifi_disconnect();
         xSemaphoreTake(s_mux, portMAX_DELAY);
-        s_status.sta_ssid = cfg.wifi_ssid;
+        s_status.sta_ssid.clear();
         xSemaphoreGive(s_mux);
     }
 
-    esp_err_t err = esp_wifi_start();
-    if (err == ESP_OK && !cfg.wifi_ssid.empty()) {
-        esp_wifi_disconnect();
-        esp_wifi_connect();
+    if (!s_wifi_started) {
+        err = esp_wifi_start();
+        if (err == ESP_OK) {
+            s_wifi_started = true;
+        } else {
+            ESP_LOGW(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
+            return err;
+        }
     }
-    return err;
+
+    if (!cfg.wifi_ssid.empty()) {
+        esp_err_t cerr = esp_wifi_connect();
+        if (cerr != ESP_OK && cerr != ESP_ERR_WIFI_CONN) {
+            ESP_LOGW(TAG, "esp_wifi_connect: %s", esp_err_to_name(cerr));
+        }
+    }
+    return ESP_OK;
+}
+
+void WifiRecon::applyConfigAsync()
+{
+    if (s_apply_pending.exchange(true)) return;
+    xTaskCreatePinnedToCore(
+        [](void *arg) {
+            vTaskDelay(pdMS_TO_TICKS(450));
+            s_apply_pending.store(false);
+            static_cast<WifiRecon *>(arg)->applyConfig();
+            vTaskDelete(nullptr);
+        },
+        "wifi_apply", 4096, this, 4, nullptr, 0);
 }
 
 esp_err_t WifiRecon::connectSta(const std::string &ssid, const std::string &pass)
@@ -319,7 +391,8 @@ esp_err_t WifiRecon::connectSta(const std::string &ssid, const std::string &pass
     cfg.wifi_ssid = ssid;
     cfg.wifi_pass = pass;
     ConfigStore::instance().update(cfg);
-    return applyConfig();
+    applyConfigAsync();
+    return ESP_OK;
 }
 
 esp_err_t WifiRecon::setApEnabled(bool enable)
@@ -327,7 +400,8 @@ esp_err_t WifiRecon::setApEnabled(bool enable)
     OsConfig cfg = ConfigStore::instance().get();
     cfg.ap_always_on = enable;
     ConfigStore::instance().update(cfg);
-    return applyConfig();
+    applyConfigAsync();
+    return ESP_OK;
 }
 
 WifiStatus WifiRecon::getStatus() const
@@ -393,11 +467,23 @@ void WifiRecon::scanWorkerLoop()
                 return a.rssi > b.rssi;
             });
 
+            int open_cnt = 0;
+            for (const auto &a : next) {
+                if (a.auth_mode == WIFI_AUTH_OPEN) open_cnt++;
+            }
+            std::string top_ssid = next.empty() ? "" : next[0].ssid;
+            int top_rssi = next.empty() ? -100 : next[0].rssi;
+            size_t total_aps = next.size();
+
             xSemaphoreTake(s_mux, portMAX_DELAY);
             s_aps = std::move(next);
             std::memcpy(s_ch_counts, ch_cnt, sizeof(s_ch_counts));
             std::memcpy(s_ch_peak_rssi, ch_peak, sizeof(s_ch_peak_rssi));
             xSemaphoreGive(s_mux);
+
+            if (total_aps > 0) {
+                DataSync::instance().recordWifiScan(total_aps, open_cnt, top_ssid, top_rssi);
+            }
         }
     }
     s_scanning.store(false);
@@ -552,6 +638,7 @@ void WifiRecon::snifferWriterLoop()
             uint32_t dw = s_deauth_window.exchange(0);
             if (dw >= 5) {
                 s_deauth_alert.store(true);
+                DataSync::instance().recordDeauthAlert(dw, s_sniffer_ch.load());
                 if (ConfigStore::instance().get().deauth_ids_alert) {
                     BoardHal::instance().haptic(HapticPattern::Alert);
                 }

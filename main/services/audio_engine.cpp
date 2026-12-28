@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
@@ -116,9 +117,21 @@ std::string s_rec_path;
 int16_t *s_voice_buf = nullptr;
 std::atomic<size_t> s_voice_samples{0};
 
+struct BeepCmd {
+    float freq_hz;
+    int duration_ms;
+};
+QueueHandle_t s_beep_q = nullptr;
+TaskHandle_t s_beep_task = nullptr;
+
 void captureTaskEntry(void *arg)
 {
     static_cast<AudioEngine *>(arg)->captureWorkerLoop();
+}
+
+void beepTaskEntry(void *arg)
+{
+    static_cast<AudioEngine *>(arg)->beepWorkerLoop();
 }
 
 } // namespace
@@ -133,6 +146,7 @@ esp_err_t AudioEngine::init()
 {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     if (!s_codec_mux) s_codec_mux = xSemaphoreCreateMutex();
+    if (!s_beep_q) s_beep_q = xQueueCreate(6, sizeof(BeepCmd));
     if (s_ready.load()) return ESP_OK;
 
     esp_err_t err = media_audio_init_voice_24k();
@@ -149,6 +163,9 @@ esp_err_t AudioEngine::init()
     }
 
     s_ready.store(true);
+    if (!s_beep_task) {
+        xTaskCreatePinnedToCore(beepTaskEntry, "aud_beep", 3072, this, 3, &s_beep_task, 1);
+    }
     ESP_LOGI(TAG, "ES8311 + ES7210 audio engine ready");
     return ESP_OK;
 }
@@ -474,6 +491,27 @@ esp_err_t AudioEngine::playTone(float freq_hz, int duration_ms)
         buf[i] = static_cast<int16_t>(s * env * 14000.0f);
     }
     return playPcm16Mono(buf.data(), buf.size(), VOICE_RATE);
+}
+
+void AudioEngine::playBeepAsync(float freq_hz, int duration_ms)
+{
+    if (!s_ready.load() || !s_beep_q) return;
+    // Skip async beep if actively recording/spectrum so we don't kill capture
+    if (s_mode.load() != CaptureMode::None) return;
+    BeepCmd cmd = {freq_hz, std::clamp(duration_ms, 20, 600)};
+    xQueueSend(s_beep_q, &cmd, 0);
+}
+
+void AudioEngine::beepWorkerLoop()
+{
+    BeepCmd cmd = {};
+    while (true) {
+        if (xQueueReceive(s_beep_q, &cmd, portMAX_DELAY) == pdTRUE) {
+            if (s_mode.load() == CaptureMode::None) {
+                playTone(cmd.freq_hz, cmd.duration_ms);
+            }
+        }
+    }
 }
 
 esp_err_t AudioEngine::playChime(bool ascending)

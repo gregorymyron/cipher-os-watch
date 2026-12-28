@@ -74,6 +74,10 @@ std::atomic<int> s_sleep_timeout_sec{60};
 std::atomic<bool> s_wrist_wake{true};
 std::atomic<bool> s_double_shake_en{false};
 std::atomic<int64_t> s_last_activity_us{0};
+float s_imu_pitch_off = 0.0f;
+float s_imu_roll_off  = 0.0f;
+float s_imu_raw_pitch = 0.0f;
+float s_imu_raw_roll  = 0.0f;
 
 int pmuReadCb(uint8_t, uint8_t reg, uint8_t *data, uint8_t len)
 {
@@ -504,6 +508,45 @@ void BoardHal::resetPeakG()
     xSemaphoreGive(s_state_mux);
 }
 
+void BoardHal::setImuCalibrationOffsets(float pitch_off, float roll_off)
+{
+    if (!s_state_mux) return;
+    xSemaphoreTake(s_state_mux, portMAX_DELAY);
+    s_imu_pitch_off = pitch_off;
+    s_imu_roll_off  = roll_off;
+    s_imu_data.pitch = s_imu_raw_pitch - s_imu_pitch_off;
+    s_imu_data.roll  = s_imu_raw_roll  - s_imu_roll_off;
+    xSemaphoreGive(s_state_mux);
+}
+
+bool BoardHal::calibrateImuLevel(float &out_pitch_off, float &out_roll_off)
+{
+    if (!s_imu_ok) return false;
+    float sum_p = 0.0f;
+    float sum_r = 0.0f;
+    int valid = 0;
+    for (int i = 0; i < 16; ++i) {
+        qmi8658_data_t raw = {};
+        xSemaphoreTake(s_i2c_mux, portMAX_DELAY);
+        esp_err_t err = qmi8658_read_sensor_data(&s_imu, &raw);
+        xSemaphoreGive(s_i2c_mux);
+        if (err == ESP_OK) {
+            float p = std::atan2(raw.accelX, std::sqrt(raw.accelY * raw.accelY + raw.accelZ * raw.accelZ)) * 57.29578f;
+            float r = std::atan2(raw.accelY, raw.accelZ) * 57.29578f;
+            sum_p += p;
+            sum_r += r;
+            valid++;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (valid == 0) return false;
+    out_pitch_off = sum_p / static_cast<float>(valid);
+    out_roll_off  = sum_r / static_cast<float>(valid);
+    setImuCalibrationOffsets(out_pitch_off, out_roll_off);
+    ESP_LOGI(TAG, "IMU level calibrated: pitch_off=%.2f roll_off=%.2f", out_pitch_off, out_roll_off);
+    return true;
+}
+
 void BoardHal::haptic(HapticPattern pattern)
 {
     if (!s_haptic_q) return;
@@ -697,6 +740,8 @@ void BoardHal::pollImu(int64_t now_us)
     }
 
     xSemaphoreTake(s_state_mux, portMAX_DELAY);
+    s_imu_raw_pitch = pitch;
+    s_imu_raw_roll  = roll;
     s_imu_data.imu_ok = true;
     s_imu_data.ax = raw.accelX;
     s_imu_data.ay = raw.accelY;
@@ -704,8 +749,8 @@ void BoardHal::pollImu(int64_t now_us)
     s_imu_data.gx = raw.gyroX;
     s_imu_data.gy = raw.gyroY;
     s_imu_data.gz = raw.gyroZ;
-    s_imu_data.pitch = pitch;
-    s_imu_data.roll = roll;
+    s_imu_data.pitch = pitch - s_imu_pitch_off;
+    s_imu_data.roll  = roll  - s_imu_roll_off;
     s_imu_data.magnitude_g = mag;
     if (mag > s_imu_data.peak_g) s_imu_data.peak_g = mag;
     if (step_detected) s_imu_data.steps++;

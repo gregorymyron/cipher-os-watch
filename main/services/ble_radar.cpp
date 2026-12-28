@@ -23,6 +23,7 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 #include "hal/board_hal.hpp"
+#include "services/data_sync.hpp"
 
 namespace cipher {
 
@@ -43,14 +44,17 @@ uint8_t s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
 // GATT characteristic value handles for HOGP
 uint16_t s_hid_input_kb_handle = 0;
 uint16_t s_hid_input_media_handle = 0;
+uint16_t s_hid_input_mouse_handle = 0;
 uint8_t s_hid_proto_mode = 1; // Report Protocol
 uint8_t s_hid_ctrl_point = 0;
 uint8_t s_hid_kb_report[8] = {};
 uint8_t s_hid_media_report[2] = {};
+uint8_t s_hid_mouse_report[4] = {};
 
 // Standard USB HID Report Map:
 // Report ID 1: Boot/Standard Keyboard (8 bytes: mod, reserved, 6 keycodes)
-// Report ID 2: Consumer Control Media Keys (2 bytes bitmask: Play/Pause, Next, Prev, Vol+, Vol-, Mute)
+// Report ID 2: Consumer Control Media Keys & Camera Shutter (2 bytes)
+// Report ID 3: Relative Mouse / Trackpad (4 bytes: buttons, dx, dy, wheel)
 const uint8_t s_hid_report_map[] = {
     // Keyboard (Report ID 1)
     0x05, 0x01,       // Usage Page (Generic Desktop)
@@ -89,7 +93,7 @@ const uint8_t s_hid_report_map[] = {
     0x09, 0xCD,       //   Usage (Play/Pause)        bit 0
     0x09, 0xB5,       //   Usage (Scan Next Track)   bit 1
     0x09, 0xB6,       //   Usage (Scan Prev Track)   bit 2
-    0x09, 0xE9,       //   Usage (Volume Increment)  bit 3
+    0x09, 0xE9,       //   Usage (Volume Increment)  bit 3  (also iOS/Android Camera Shutter!)
     0x09, 0xEA,       //   Usage (Volume Decrement)  bit 4
     0x09, 0xE2,       //   Usage (Mute)              bit 5
     0x09, 0xB7,       //   Usage (Stop)              bit 6
@@ -98,6 +102,35 @@ const uint8_t s_hid_report_map[] = {
     0x75, 0x08,       //   Report Size (8)
     0x95, 0x01,       //   Report Count (1)
     0x81, 0x01,       //   Input (Constant)
+    0xC0,             // End Collection
+    // Relative Mouse / Trackpad (Report ID 3)
+    0x05, 0x01,       // Usage Page (Generic Desktop)
+    0x09, 0x02,       // Usage (Mouse)
+    0xA1, 0x01,       // Collection (Application)
+    0x85, 0x03,       //   Report ID (3)
+    0x09, 0x01,       //   Usage (Pointer)
+    0xA1, 0x00,       //   Collection (Physical)
+    0x05, 0x09,       //     Usage Page (Buttons)
+    0x19, 0x01,       //     Usage Minimum (Button 1)
+    0x29, 0x03,       //     Usage Maximum (Button 3)
+    0x15, 0x00,       //     Logical Minimum (0)
+    0x25, 0x01,       //     Logical Maximum (1)
+    0x95, 0x03,       //     Report Count (3)
+    0x75, 0x01,       //     Report Size (1)
+    0x81, 0x02,       //     Input (Data, Variable, Absolute) - 3 buttons
+    0x95, 0x01,       //     Report Count (1)
+    0x75, 0x05,       //     Report Size (5)
+    0x81, 0x01,       //     Input (Constant) - 5 padding bits
+    0x05, 0x01,       //     Usage Page (Generic Desktop)
+    0x09, 0x30,       //     Usage (X)
+    0x09, 0x31,       //     Usage (Y)
+    0x09, 0x38,       //     Usage (Wheel)
+    0x15, 0x81,       //     Logical Minimum (-127)
+    0x25, 0x7F,       //     Logical Maximum (127)
+    0x75, 0x08,       //     Report Size (8)
+    0x95, 0x03,       //     Report Count (3)
+    0x81, 0x06,       //     Input (Data, Variable, Relative)
+    0xC0,             //   End Collection
     0xC0              // End Collection
 };
 
@@ -105,6 +138,7 @@ const uint8_t s_hid_report_map[] = {
 const uint8_t s_hid_info[4] = {0x11, 0x01, 0x00, 0x03};
 const uint8_t s_report_ref_kb[2]    = {0x01, 0x01}; // Report ID 1, Input
 const uint8_t s_report_ref_media[2] = {0x02, 0x01}; // Report ID 2, Input
+const uint8_t s_report_ref_mouse[2] = {0x03, 0x01}; // Report ID 3, Input
 const uint8_t s_pnp_id[7]           = {0x02, 0xE5, 0x02, 0x06, 0x20, 0x01, 0x00};
 
 static int gattAccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt *ctxt, void *arg)
@@ -148,6 +182,10 @@ static int gattAccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt *ctxt, v
             return os_mbuf_append(ctxt->om, s_report_ref_kb, sizeof(s_report_ref_kb)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         case 11: // Report Ref Media
             return os_mbuf_append(ctxt->om, s_report_ref_media, sizeof(s_report_ref_media)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 12: // Mouse Input Report
+            return os_mbuf_append(ctxt->om, s_hid_mouse_report, sizeof(s_hid_mouse_report)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 13: // Report Ref Mouse
+            return os_mbuf_append(ctxt->om, s_report_ref_mouse, sizeof(s_report_ref_mouse)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         default:
             return BLE_ATT_ERR_UNLIKELY;
     }
@@ -176,6 +214,11 @@ static struct ble_gatt_dsc_def s_media_dscs[] = {
     { 0 }
 };
 
+static struct ble_gatt_dsc_def s_mouse_dscs[] = {
+    { .uuid = &s_uuid_rep_ref.u, .att_flags = BLE_ATT_F_READ, .min_key_size = 0, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(13) },
+    { 0 }
+};
+
 static struct ble_gatt_chr_def s_dis_chrs[] = {
     { .uuid = &s_uuid_mfr.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(9), .descriptors = nullptr, .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
     { .uuid = &s_uuid_pnp.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(8), .descriptors = nullptr, .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
@@ -188,12 +231,13 @@ static struct ble_gatt_chr_def s_bas_chrs[] = {
 };
 
 static struct ble_gatt_chr_def s_hid_chrs[] = {
-    { .uuid = &s_uuid_hid_info.u,  .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(1), .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
-    { .uuid = &s_uuid_hid_map.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(2), .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
-    { .uuid = &s_uuid_hid_proto.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(3), .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
-    { .uuid = &s_uuid_hid_ctrl.u,  .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(4), .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_WRITE_NO_RSP, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
-    { .uuid = &s_uuid_hid_rep.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(5), .descriptors = s_kb_dscs,    .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .min_key_size = 0, .val_handle = &s_hid_input_kb_handle, .cpfd = nullptr },
-    { .uuid = &s_uuid_hid_rep.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(6), .descriptors = s_media_dscs, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .min_key_size = 0, .val_handle = &s_hid_input_media_handle, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_info.u,  .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(1),  .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_map.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(2),  .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_READ, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_proto.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(3),  .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_ctrl.u,  .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(4),  .descriptors = nullptr,      .flags = BLE_GATT_CHR_F_WRITE_NO_RSP, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_rep.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(5),  .descriptors = s_kb_dscs,    .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .min_key_size = 0, .val_handle = &s_hid_input_kb_handle, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_rep.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(6),  .descriptors = s_media_dscs, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .min_key_size = 0, .val_handle = &s_hid_input_media_handle, .cpfd = nullptr },
+    { .uuid = &s_uuid_hid_rep.u,   .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(12), .descriptors = s_mouse_dscs, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .min_key_size = 0, .val_handle = &s_hid_input_mouse_handle, .cpfd = nullptr },
     { 0 }
 };
 
@@ -275,7 +319,9 @@ int gapEventCb(struct ble_gap_event *event, void *)
             struct ble_hs_adv_fields fields = {};
             ble_hs_adv_parse_fields(&fields, event->disc.data, event->disc.length_data);
 
-            bool newly_found_tracker = false;
+            bool newly_found_alert = false;
+            std::string alert_kind, alert_name, alert_mac;
+            int alert_rssi = event->disc.rssi;
             int64_t now_us = esp_timer_get_time();
 
             xSemaphoreTake(s_mux, portMAX_DELAY);
@@ -295,7 +341,12 @@ int gapEventCb(struct ble_gap_event *event, void *)
                     fingerprintDevice(d, fields);
                     d.last_seen_us = now_us;
                     d.seen_count = 1;
-                    newly_found_tracker = d.is_tracker;
+                    if (d.is_tracker || d.fingerprint == "Flipper Zero") {
+                        newly_found_alert = true;
+                        alert_kind = d.fingerprint;
+                        alert_name = d.name.empty() ? d.fingerprint : d.name;
+                        alert_mac = d.addrStr();
+                    }
                     s_devices.push_back(std::move(d));
                 }
             } else {
@@ -309,8 +360,9 @@ int gapEventCb(struct ble_gap_event *event, void *)
             }
             xSemaphoreGive(s_mux);
 
-            if (newly_found_tracker) {
+            if (newly_found_alert) {
                 BoardHal::instance().haptic(HapticPattern::DoubleClick);
+                DataSync::instance().recordBleAlert(alert_kind, alert_name, alert_mac, alert_rssi);
             }
             return 0;
         }
@@ -665,6 +717,30 @@ esp_err_t BleRadar::runMacro(const std::string &type, const std::string &payload
 {
     if (type == "combo") return sendKeyCombo(payload);
     return sendText(payload);
+}
+
+esp_err_t BleRadar::sendMouseMove(int8_t dx, int8_t dy, uint8_t buttons, int8_t wheel)
+{
+    if (!isHidConnected()) return ESP_ERR_INVALID_STATE;
+    s_hid_mouse_report[0] = buttons & 0x07;
+    s_hid_mouse_report[1] = static_cast<uint8_t>(dx);
+    s_hid_mouse_report[2] = static_cast<uint8_t>(dy);
+    s_hid_mouse_report[3] = static_cast<uint8_t>(wheel);
+    return notifyReport(s_hid_input_mouse_handle, s_hid_mouse_report, sizeof(s_hid_mouse_report));
+}
+
+esp_err_t BleRadar::sendMouseClick(uint8_t button_mask)
+{
+    if (!isHidConnected()) return ESP_ERR_INVALID_STATE;
+    sendMouseMove(0, 0, button_mask, 0);
+    vTaskDelay(pdMS_TO_TICKS(28));
+    return sendMouseMove(0, 0, 0, 0);
+}
+
+esp_err_t BleRadar::sendCameraShutter()
+{
+    // Volume Increment triggers camera shutter on iOS and Android stock camera apps
+    return sendKeyCombo("MEDIA_VOL_UP");
 }
 
 std::string BleRadar::getTelemetrySummary() const

@@ -18,6 +18,7 @@
 #include "services/audio_engine.hpp"
 #include "services/ble_radar.hpp"
 #include "services/config_store.hpp"
+#include "services/data_sync.hpp"
 #include "services/wifi_recon.hpp"
 
 namespace cipher {
@@ -190,15 +191,16 @@ std::string AiAgent::buildSystemPrompt() const
     struct tm t = {};
     localtime_r(&now, &t);
 
-    char tele[384];
+    char tele[512];
     std::snprintf(tele, sizeof(tele),
                   "\n[LIVE WATCH TELEMETRY] Time=%04d-%02d-%02d %02d:%02d:%02d | "
-                  "Batt=%d%%(%umV,%s,%.1fC) | Steps=%lu | Pitch=%.0f Roll=%.0f | %s | %s",
+                  "Batt=%d%%(%umV,%s,%.1fC) | Steps=%lu | Pitch=%.0f Roll=%.0f | %s | %s | %s",
                   t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec,
                   p.battery_percent, p.battery_mv, p.charge_state, p.die_temp_c,
                   static_cast<unsigned long>(im.steps), im.pitch, im.roll,
                   WifiRecon::instance().getTelemetrySummary().c_str(),
-                  BleRadar::instance().getTelemetrySummary().c_str());
+                  BleRadar::instance().getTelemetrySummary().c_str(),
+                  DataSync::instance().getIntelSummaryForAi().c_str());
     sp += tele;
     return sp;
 }
