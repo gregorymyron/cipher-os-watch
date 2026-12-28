@@ -1,6 +1,6 @@
 {
   "name": "CIPHER//OS for Waveshare ESP32-S3-Touch-AMOLED-2.06",
-  "version": "2.3.4",
+  "version": "2.3.5",
   "new_install_prompt_erase": false,
   "builds": [
     {

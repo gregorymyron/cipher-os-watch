@@ -753,7 +753,7 @@ esp_err_t BleRadar::init()
     if (!s_ble_cfg_task) {
         xTaskCreatePinnedToCoreWithCaps(
             bleCfgWorkerTask, "ble_cfg", 5120, nullptr, 3, &s_ble_cfg_task, 0,
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
 
     esp_err_t err = nimble_port_init();

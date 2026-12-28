@@ -46,7 +46,7 @@ void showSplash(lv_display_t *disp)
     lv_obj_t *brand = cipher::ui::makeLabel(s_splash, "CIPHER//OS", &lv_font_montserrat_36, cipher::ui::COL_CYAN);
     lv_obj_align(brand, LV_ALIGN_CENTER, 0, -90);
 
-    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK WATCH  v2.3.4",
+    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK WATCH  v2.3.5",
                                           &lv_font_montserrat_14, cipher::ui::COL_GREEN);
     lv_obj_align(sub, LV_ALIGN_CENTER, 0, -44);
 
@@ -147,11 +147,11 @@ extern "C" void app_main(void)
     setSplashProgress("STARTING WI-FI RECON + AP...", 74);
     cipher::WifiRecon::instance().init();
 
-    setSplashProgress("STARTING INTEL + WEATHER SYNC...", 80);
-    cipher::DataSync::instance().init();
-
-    setSplashProgress("LAUNCHING WEB COMMAND DECK...", 86);
+    setSplashProgress("LAUNCHING WEB COMMAND DECK...", 80);
     cipher::WebPortal::instance().start();
+
+    setSplashProgress("STARTING INTEL + WEATHER SYNC...", 86);
+    cipher::DataSync::instance().init();
 
     setSplashProgress("INIT GHOST//AI + USB SHELL...", 94);
     cipher::AiAgent::instance().init();

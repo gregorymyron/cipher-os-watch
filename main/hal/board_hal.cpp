@@ -15,6 +15,7 @@
 
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
@@ -182,9 +183,11 @@ esp_err_t BoardHal::init()
     // Sync system clock from battery-backed RTC
     syncSystemFromRtc();
 
-    // Start background sensor + button polling task & haptic task
-    xTaskCreatePinnedToCore(sensorTaskEntry, "hal_sensors", 4096, this, 4, nullptr, 1);
-    xTaskCreatePinnedToCore(hapticTaskEntry, "hal_haptic",  3072, this, 3, nullptr, 1);
+    // Start background sensor + button polling task & haptic task (PSRAM stacks — never touch flash)
+    xTaskCreatePinnedToCoreWithCaps(sensorTaskEntry, "hal_sensors", 4096, this, 4, nullptr, 1,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    xTaskCreatePinnedToCoreWithCaps(hapticTaskEntry, "hal_haptic",  3072, this, 3, nullptr, 1,
+                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
     ESP_LOGI(TAG, "HAL init complete: PMU=%d RTC=%d IMU=%d SD=%d SPIFFS=%d",
              s_pmu_ok, s_rtc_ok, s_imu_ok, s_storage.sd_mounted, s_storage.spiffs_mounted);

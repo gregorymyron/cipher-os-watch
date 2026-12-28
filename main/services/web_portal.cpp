@@ -70,7 +70,7 @@ th{color:var(--cyn);font-size:11px}
 .tag.up{color:var(--grn);border-color:var(--grn)}
 .tag.loc{color:var(--amb);border-color:var(--amb)}
 </style></head><body>
-<h1><span>CIPHER//OS v2.3.4</span><span class="badge" id="hdr">ONLINE</span></h1>
+<h1><span>CIPHER//OS v2.3.5</span><span class="badge" id="hdr">ONLINE</span></h1>
 <div id="toast" class="toast"></div>
 <div class="tabs">
   <div class="tab active" onclick="showTab('tele',this)">TELEMETRY</div>
@@ -671,13 +671,27 @@ esp_err_t WebPortal::start()
     if (s_server) return ESP_OK;
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.stack_size = 8192;
+    cfg.stack_size = 6144;
+    cfg.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     cfg.max_uri_handlers = 16;
     cfg.lru_purge_enable = true;
 
     esp_err_t err = httpd_start(&s_server, &cfg);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "httpd_start failed: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "httpd_start(6K int) failed: %s — retrying 4608B int", esp_err_to_name(err));
+        cfg.stack_size = 4608;
+        err = httpd_start(&s_server, &cfg);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "httpd_start(4.5K int) failed: %s — retrying 8K PSRAM", esp_err_to_name(err));
+        cfg.stack_size = 8192;
+        cfg.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+        err = httpd_start(&s_server, &cfg);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "httpd_start failed: %s (free int=%u KB)",
+                 esp_err_to_name(err),
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
         return err;
     }
 

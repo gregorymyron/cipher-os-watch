@@ -165,7 +165,8 @@ esp_err_t AudioEngine::init()
 
     s_ready.store(true);
     if (!s_beep_task) {
-        xTaskCreatePinnedToCore(beepTaskEntry, "aud_beep", 3072, this, 3, &s_beep_task, 1);
+        xTaskCreatePinnedToCoreWithCaps(beepTaskEntry, "aud_beep", 3072, this, 3, &s_beep_task, 1,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
     ESP_LOGI(TAG, "ES8311 + ES7210 audio engine ready");
     return ESP_OK;

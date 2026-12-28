@@ -5,6 +5,7 @@
 
 #include "hal/board_hal.hpp"
 #include "services/config_store.hpp"
+#include "services/web_portal.hpp"
 #include "services/wifi_recon.hpp"
 
 namespace cipher::ui {
@@ -40,6 +41,11 @@ void onSwitchChanged(lv_event_t *e)
     else if (which == 3) cfg.deauth_ids_alert = on;
     else if (which == 4) cfg.auto_upload_intel = on;
     else if (which == 5) cfg.weather_fahrenheit = on;
+    else if (which == 6) {
+        WifiRecon::instance().setApEnabled(on);
+        UiManager::instance().showToast(on ? "AP ON -> 192.168.4.1" : "AP OFF", COL_GREEN);
+        return;
+    }
     ConfigStore::instance().update(cfg);
     UiManager::instance().showToast("Saved!", COL_GREEN);
 }
@@ -122,30 +128,38 @@ AppScreen buildSettingsApp(lv_obj_t *parent)
     auto cfg = ConfigStore::instance().get();
     auto ws = WifiRecon::instance().getStatus();
 
-    // Setup Guide Card (Bluetooth OR On-Watch Wi-Fi — No AP switching needed!)
-    lv_obj_t *guide = makeCard(root, SCREEN_W - 24, 144, accentPrimary());
+    // Setup Guide Card — shows live LAN IP, 192.168.4.1 Hotspot AP, and Web Portal status
+    bool web_ok = WebPortal::instance().isRunning();
+    std::string ap_name = cfg.ap_ssid.empty() ? "CIPHER-WATCH" : cfg.ap_ssid;
+    std::string ap_pw = cfg.ap_pass.size() >= 8 ? cfg.ap_pass : "(open)";
+    lv_obj_t *guide = makeCard(root, SCREEN_W - 24, 152, accentPrimary());
     lv_obj_set_pos(guide, 0, 0);
     lv_obj_add_flag(guide, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(guide, [](lv_event_t *) {
+        if (UiManager::instance().isNavGuarded()) return;
         BoardHal::instance().haptic(HapticPattern::Click);
         UiManager::instance().openApp(AppId::WifiRecon);
     }, LV_EVENT_CLICKED, nullptr);
-    char gbuf[320];
+    char gbuf[380];
     if (ws.sta_connected) {
         std::snprintf(gbuf, sizeof(gbuf),
-                      "CONNECTED TO HOME WI-FI!\n"
-                      "Full Web Deck: http://%s\n"
-                      "Bluetooth Setup: ALWAYS READY\n"
-                      "Tap here to switch Wi-Fi networks\n"
-                      "right on the watch!",
-                      ws.sta_ip.c_str());
+                      "WEB DECK (%s): http://%s\n"
+                      "HOTSPOT AP: %s / %s\n"
+                      "AP URL: http://192.168.4.1\n"
+                      "BLE DECK: ALWAYS READY\n"
+                      "Tap here to switch Wi-Fi on watch",
+                      web_ok ? "ON" : "ERR",
+                      ws.sta_ip.c_str(),
+                      ap_name.c_str(), ap_pw.c_str());
     } else {
         std::snprintf(gbuf, sizeof(gbuf),
-                      "NO WI-FI SWITCH NEEDED!\n"
-                      "1. Configure over BLUETOOTH from\n"
-                      "   Companion Deck ('CIPHER-WATCH')\n"
-                      "2. OR TAP THIS CARD to join Wi-Fi\n"
-                      "   right on the watch keyboard!");
+                      "WEB DECK (%s): http://192.168.4.1\n"
+                      "HOTSPOT: %s / %s\n"
+                      "OR configure via BLUETOOTH Deck\n"
+                      "OR TAP HERE to join Wi-Fi right\n"
+                      "on the watch keyboard!",
+                      web_ok ? "ON" : "ERR",
+                      ap_name.c_str(), ap_pw.c_str());
     }
     lv_obj_t *gl = makeLabel(guide, gbuf, &lv_font_montserrat_14, COL_TEXT);
     lv_obj_set_width(gl, SCREEN_W - 48);
@@ -153,7 +167,7 @@ AppScreen buildSettingsApp(lv_obj_t *parent)
     // Watchface Cycler
     lv_obj_t *bface = lv_button_create(root);
     lv_obj_set_size(bface, SCREEN_W - 24, 48);
-    lv_obj_set_pos(bface, 0, 154);
+    lv_obj_set_pos(bface, 0, 162);
     lv_obj_set_style_bg_color(bface, lv_color_hex(COL_CARD_ALT), LV_PART_MAIN);
     lv_obj_set_style_border_color(bface, lv_color_hex(COL_PURPLE), LV_PART_MAIN);
     lv_obj_set_style_border_width(bface, 1, LV_PART_MAIN);
@@ -167,7 +181,7 @@ AppScreen buildSettingsApp(lv_obj_t *parent)
     // Theme Cycler
     lv_obj_t *bthm = lv_button_create(root);
     lv_obj_set_size(bthm, SCREEN_W - 24, 48);
-    lv_obj_set_pos(bthm, 0, 210);
+    lv_obj_set_pos(bthm, 0, 218);
     lv_obj_set_style_bg_color(bthm, lv_color_hex(COL_CARD_ALT), LV_PART_MAIN);
     lv_obj_set_style_border_color(bthm, lv_color_hex(accentPrimary()), LV_PART_MAIN);
     lv_obj_set_style_border_width(bthm, 1, LV_PART_MAIN);
@@ -179,17 +193,18 @@ AppScreen buildSettingsApp(lv_obj_t *parent)
     lv_obj_center(s_theme_lbl);
 
     // On-watch toggles (all safe via internal-RAM NVS saver!)
-    makeToggleRow(root, 266, "Wrist-Raise Wake",       cfg.wrist_wake,        0);
-    makeToggleRow(root, 322, "Shake Wrist -> AI",      cfg.shake_to_ai,       1);
-    makeToggleRow(root, 378, "AI Speaker Voice (TTS)", cfg.tts_enabled,       2);
-    makeToggleRow(root, 434, "Wi-Fi Deauth IDS Alert", cfg.deauth_ids_alert,  3);
-    makeToggleRow(root, 490, "Auto-Upload Intel",      cfg.auto_upload_intel, 4);
-    makeToggleRow(root, 546, "Weather in Fahrenheit",  cfg.weather_fahrenheit,5);
+    makeToggleRow(root, 274, "Watch Hotspot AP (4.1)", cfg.ap_always_on,      6);
+    makeToggleRow(root, 330, "Wrist-Raise Wake",       cfg.wrist_wake,        0);
+    makeToggleRow(root, 386, "Shake Wrist -> AI",      cfg.shake_to_ai,       1);
+    makeToggleRow(root, 442, "AI Speaker Voice (TTS)", cfg.tts_enabled,       2);
+    makeToggleRow(root, 498, "Wi-Fi Deauth IDS Alert", cfg.deauth_ids_alert,  3);
+    makeToggleRow(root, 554, "Auto-Upload Intel",      cfg.auto_upload_intel, 4);
+    makeToggleRow(root, 610, "Weather in Fahrenheit",  cfg.weather_fahrenheit,5);
 
     // Screen sleep timeout cycle button
     lv_obj_t *bslp = lv_button_create(root);
     lv_obj_set_size(bslp, SCREEN_W - 24, 48);
-    lv_obj_set_pos(bslp, 0, 604);
+    lv_obj_set_pos(bslp, 0, 668);
     lv_obj_set_style_bg_color(bslp, lv_color_hex(COL_CARD_ALT), LV_PART_MAIN);
     lv_obj_set_style_border_color(bslp, lv_color_hex(COL_AMBER), LV_PART_MAIN);
     lv_obj_set_style_border_width(bslp, 1, LV_PART_MAIN);
@@ -203,14 +218,14 @@ AppScreen buildSettingsApp(lv_obj_t *parent)
 
     // Hardware Controls Cheat-Sheet Card
     lv_obj_t *ctrl = makeCard(root, SCREEN_W - 24, 144, COL_BORDER);
-    lv_obj_set_pos(ctrl, 0, 662);
+    lv_obj_set_pos(ctrl, 0, 726);
     lv_obj_t *cl = makeLabel(ctrl,
                              "SIDE BUTTON & GESTURE GUIDE\n"
                              "- BOOT (short): Home / All Apps\n"
                              "- BOOT (hold):  Open GHOST AI\n"
                              "- PWR (short):  Screen Sleep / Wake\n"
                              "- PWR (double): White / Red Flashlight\n"
-                             "- Tap Clock:    Switch 4 Watchfaces",
+                             "- Tap FACE >:   Switch 5 Watchfaces",
                              &lv_font_montserrat_14, COL_MUTED);
     lv_obj_set_width(cl, SCREEN_W - 48);
 
