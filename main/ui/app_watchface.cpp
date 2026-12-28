@@ -135,9 +135,13 @@ void wfRefresh(lv_timer_t *)
         std::snprintf(wbuf, sizeof(wbuf), "JOIN WI-FI FOR LIVE WEATHER");
     }
 
+    int h12 = t.tm_hour % 12;
+    if (h12 == 0) h12 = 12;
+    const char *ampm = (t.tm_hour >= 12) ? "PM" : "AM";
+
     if (s_face == 0 && s_hm_lbl) {
-        lv_label_set_text_fmt(s_hm_lbl, "%02d:%02d", t.tm_hour, t.tm_min);
-        lv_label_set_text_fmt(s_sec_lbl, ":%02d", t.tm_sec);
+        lv_label_set_text_fmt(s_hm_lbl, "%d:%02d", h12, t.tm_min);
+        lv_label_set_text_fmt(s_sec_lbl, ":%02d %s", t.tm_sec, ampm);
         lv_label_set_text_fmt(s_date_lbl, "%s  %s %02d  %04d", WDAYS[wd], MONS[mo], t.tm_mday, t.tm_year + 1900);
         if (s_weather_lbl) lv_label_set_text(s_weather_lbl, wbuf);
         if (s_batt_bar) lv_bar_set_value(s_batt_bar, p.battery_percent, LV_ANIM_OFF);
@@ -205,7 +209,7 @@ void wfRefresh(lv_timer_t *)
             col_txt[pos > 0 ? pos - 1 : 0] = '\0';
             lv_label_set_text(s_mat_cols[c], col_txt);
         }
-        lv_label_set_text_fmt(s_mat_time, "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
+        lv_label_set_text_fmt(s_mat_time, "%d:%02d %s", h12, t.tm_min, ampm);
         if (s_mat_sub) {
             lv_label_set_text_fmt(s_mat_sub, "%s %s %02d  |  BATT %d%%  |  %s",
                                   WDAYS[wd], MONS[mo], t.tm_mday, p.battery_percent,
@@ -231,7 +235,7 @@ void wfRefresh(lv_timer_t *)
         if (s_moon_lbl) {
             lv_label_set_text_fmt(s_moon_lbl, "%s (%d%%)\nDAY %.1f OF 29.5", mname, pct, age);
         }
-        lv_label_set_text_fmt(s_orrery_time, "%02d:%02d", t.tm_hour, t.tm_min);
+        lv_label_set_text_fmt(s_orrery_time, "%d:%02d %s", h12, t.tm_min, ampm);
 
         // Animate 4 orbiting planets around solar center
         s_orbit_tick += 0.12f;
@@ -286,10 +290,10 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         s_face_badge = makeLabel(s_hero, "TAP TO SWITCH FACE", &lv_font_montserrat_12, COL_MUTED);
         lv_obj_align(s_face_badge, LV_ALIGN_TOP_RIGHT, 0, -4);
 
-        s_hm_lbl = makeLabel(s_hero, "00:00", &lv_font_montserrat_48, acc);
-        lv_obj_align(s_hm_lbl, LV_ALIGN_CENTER, -24, -14);
+        s_hm_lbl = makeLabel(s_hero, "12:00", &lv_font_montserrat_48, acc);
+        lv_obj_align(s_hm_lbl, LV_ALIGN_CENTER, -44, -14);
 
-        s_sec_lbl = makeLabel(s_hero, ":00", &lv_font_montserrat_24, acc2);
+        s_sec_lbl = makeLabel(s_hero, ":00 PM", &lv_font_montserrat_24, acc2);
         lv_obj_align_to(s_sec_lbl, s_hm_lbl, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -6);
 
         s_date_lbl = makeLabel(s_hero, "MON  DEC 28  2026", &lv_font_montserrat_16, COL_TEXT);
@@ -482,8 +486,8 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         lv_obj_set_style_border_width(s_moon_shadow, 0, LV_PART_MAIN);
         lv_obj_set_style_radius(s_moon_shadow, LV_RADIUS_CIRCLE, LV_PART_MAIN);
 
-        s_orrery_time = makeLabel(s_hero, "00:00", &lv_font_montserrat_36, COL_TEXT);
-        lv_obj_align(s_orrery_time, LV_ALIGN_TOP_RIGHT, -22, 114);
+        s_orrery_time = makeLabel(s_hero, "12:00 PM", &lv_font_montserrat_28, COL_TEXT);
+        lv_obj_align(s_orrery_time, LV_ALIGN_TOP_RIGHT, -10, 118);
 
         s_moon_lbl = makeLabel(s_hero, "MOON PHASE", &lv_font_montserrat_14, COL_PURPLE);
         lv_obj_align(s_moon_lbl, LV_ALIGN_BOTTOM_MID, 0, -8);

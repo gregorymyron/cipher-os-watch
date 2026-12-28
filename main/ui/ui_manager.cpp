@@ -101,7 +101,10 @@ void statusBarTimerCb(lv_timer_t *)
     time_t now = time(nullptr);
     struct tm t = {};
     localtime_r(&now, &t);
-    lv_label_set_text_fmt(s_time_lbl, "%02d:%02d", t.tm_hour, t.tm_min);
+    int h12 = t.tm_hour % 12;
+    if (h12 == 0) h12 = 12;
+    const char *ampm = (t.tm_hour >= 12) ? "PM" : "AM";
+    lv_label_set_text_fmt(s_time_lbl, "%d:%02d%s", h12, t.tm_min, ampm);
 
     char net_buf[32];
     std::snprintf(net_buf, sizeof(net_buf), "%s%s%s",
@@ -218,11 +221,11 @@ void UiManager::buildShell()
     s_batt_lbl = makeLabel(s_status_bar, "100%", &lv_font_montserrat_14, COL_GREEN);
     lv_obj_align(s_batt_lbl, LV_ALIGN_RIGHT_MID, 0, 0);
 
-    s_time_lbl = makeLabel(s_status_bar, "00:00", &lv_font_montserrat_14, COL_TEXT);
-    lv_obj_align(s_time_lbl, LV_ALIGN_RIGHT_MID, -56, 0);
+    s_time_lbl = makeLabel(s_status_bar, "12:00PM", &lv_font_montserrat_14, COL_TEXT);
+    lv_obj_align(s_time_lbl, LV_ALIGN_RIGHT_MID, -52, 0);
 
     s_net_lbl = makeLabel(s_status_bar, "", &lv_font_montserrat_12, COL_AMBER);
-    lv_obj_align(s_net_lbl, LV_ALIGN_RIGHT_MID, -108, 0);
+    lv_obj_align(s_net_lbl, LV_ALIGN_RIGHT_MID, -126, 0);
 
     // Main app body container
     s_body = lv_obj_create(s_root_screen);
