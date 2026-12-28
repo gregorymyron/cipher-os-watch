@@ -24,8 +24,8 @@ void refreshImuUi(lv_timer_t *)
     if (!s_dot || !s_vals_lbl) return;
     auto im = BoardHal::instance().getImu();
 
-    int dx = std::clamp(static_cast<int>(im.roll * 1.8f), -74, 74);
-    int dy = std::clamp(static_cast<int>(im.pitch * 1.8f), -74, 74);
+    int dx = std::clamp(static_cast<int>(im.roll * 1.5f), -60, 60);
+    int dy = std::clamp(static_cast<int>(im.pitch * 1.5f), -60, 60);
     lv_obj_align(s_dot, LV_ALIGN_CENTER, dx, dy);
 
     bool level = (std::fabs(im.pitch) < 1.8f && std::fabs(im.roll) < 1.8f);
@@ -111,7 +111,7 @@ AppScreen buildImuLabApp(lv_obj_t *parent)
 
     // Bullseye Spirit Level Reticle
     s_reticle = lv_obj_create(root);
-    lv_obj_set_size(s_reticle, 186, 186);
+    lv_obj_set_size(s_reticle, 156, 156);
     lv_obj_align(s_reticle, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_set_style_bg_color(s_reticle, lv_color_hex(0x070D16), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_reticle, lv_color_hex(COL_BORDER), LV_PART_MAIN);
@@ -121,20 +121,20 @@ AppScreen buildImuLabApp(lv_obj_t *parent)
 
     // Crosshair lines
     lv_obj_t *hline = lv_obj_create(s_reticle);
-    lv_obj_set_size(hline, 160, 1);
+    lv_obj_set_size(hline, 134, 1);
     lv_obj_center(hline);
     lv_obj_set_style_bg_color(hline, lv_color_hex(0x1E2D42), LV_PART_MAIN);
     lv_obj_set_style_border_width(hline, 0, LV_PART_MAIN);
 
     lv_obj_t *vline = lv_obj_create(s_reticle);
-    lv_obj_set_size(vline, 1, 160);
+    lv_obj_set_size(vline, 1, 134);
     lv_obj_center(vline);
     lv_obj_set_style_bg_color(vline, lv_color_hex(0x1E2D42), LV_PART_MAIN);
     lv_obj_set_style_border_width(vline, 0, LV_PART_MAIN);
 
     // Center tolerance ring
     lv_obj_t *ring = lv_obj_create(s_reticle);
-    lv_obj_set_size(ring, 38, 38);
+    lv_obj_set_size(ring, 36, 36);
     lv_obj_center(ring);
     lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_color(ring, lv_color_hex(COL_GREEN), LV_PART_MAIN);
@@ -142,34 +142,34 @@ AppScreen buildImuLabApp(lv_obj_t *parent)
     lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, LV_PART_MAIN);
 
     s_dot = lv_obj_create(s_reticle);
-    lv_obj_set_size(s_dot, 22, 22);
+    lv_obj_set_size(s_dot, 20, 20);
     lv_obj_center(s_dot);
     lv_obj_set_style_bg_color(s_dot, lv_color_hex(COL_CYAN), LV_PART_MAIN);
     lv_obj_set_style_border_width(s_dot, 0, LV_PART_MAIN);
     lv_obj_set_style_radius(s_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
 
     s_level_lbl = makeLabel(root, "PITCH 0.0   ROLL 0.0", &lv_font_montserrat_16, COL_TEXT);
-    lv_obj_align(s_level_lbl, LV_ALIGN_TOP_MID, 0, 194);
+    lv_obj_align(s_level_lbl, LV_ALIGN_TOP_MID, 0, 162);
 
     // Calibrate Zero + Reset Cal Buttons (Right under level!)
-    lv_obj_t *b_cal = makeButton(root, "CALIBRATE ZERO", 240, 48, COL_GREEN, 0x0A2418, &lv_font_montserrat_16);
-    lv_obj_set_pos(b_cal, 0, 222);
+    lv_obj_t *b_cal = makeButton(root, "CALIBRATE ZERO", 240, 44, COL_GREEN, 0x0A2418, &lv_font_montserrat_16);
+    lv_obj_set_pos(b_cal, 0, 188);
     lv_obj_add_event_cb(b_cal, onCalibrateZero, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t *b_rcal = makeButton(root, "RESET CAL", 136, 48, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(b_rcal, 250, 222);
+    lv_obj_t *b_rcal = makeButton(root, "RESET CAL", 136, 44, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_set_pos(b_rcal, 250, 188);
     lv_obj_add_event_cb(b_rcal, onResetCal, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t *vcard = makeCard(root, SCREEN_W - 24, 68, COL_BORDER);
-    lv_obj_set_pos(vcard, 0, 280);
+    lv_obj_t *vcard = makeCard(root, SCREEN_W - 24, 62, COL_BORDER);
+    lv_obj_set_pos(vcard, 0, 240);
     s_vals_lbl = makeLabel(vcard, "", &lv_font_montserrat_14, COL_TEXT);
 
-    lv_obj_t *scard = makeCard(root, SCREEN_W - 24, 42, COL_CYAN);
-    lv_obj_set_pos(scard, 0, 354);
+    lv_obj_t *scard = makeCard(root, SCREEN_W - 24, 40, COL_CYAN);
+    lv_obj_set_pos(scard, 0, 308);
     s_stats_lbl = makeLabel(scard, "", &lv_font_montserrat_14, COL_GREEN);
     lv_obj_center(s_stats_lbl);
 
-    lv_obj_t *b_rst = makeButton(root, "RESET STEPS & PEAK G", SCREEN_W - 24, 40, COL_MUTED, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_t *b_rst = makeButton(root, "RESET STEPS & PEAK G", SCREEN_W - 48, 38, COL_MUTED, COL_CARD_ALT, &lv_font_montserrat_14);
     lv_obj_align(b_rst, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_add_event_cb(b_rst, onResetSteps, LV_EVENT_CLICKED, nullptr);
 

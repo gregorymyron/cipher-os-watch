@@ -193,8 +193,8 @@ AppScreen buildAiGhostApp(lv_obj_t *parent)
 
     // Chat / Setup Box
     s_chat_box = lv_obj_create(root);
-    lv_obj_set_size(s_chat_box, SCREEN_W - 20, 250);
-    lv_obj_set_pos(s_chat_box, 0, 24);
+    lv_obj_set_size(s_chat_box, SCREEN_W - 20, 212);
+    lv_obj_set_pos(s_chat_box, 0, 22);
     lv_obj_set_style_bg_color(s_chat_box, lv_color_hex(0x060A10), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_chat_box, lv_color_hex(COL_BORDER), LV_PART_MAIN);
     lv_obj_set_style_border_width(s_chat_box, 1, LV_PART_MAIN);
@@ -208,20 +208,20 @@ AppScreen buildAiGhostApp(lv_obj_t *parent)
 
     // Live Mic Meter
     s_vu_bar = lv_bar_create(root);
-    lv_obj_set_size(s_vu_bar, SCREEN_W - 20, 8);
-    lv_obj_set_pos(s_vu_bar, 0, 282);
+    lv_obj_set_size(s_vu_bar, SCREEN_W - 20, 7);
+    lv_obj_set_pos(s_vu_bar, 0, 240);
     lv_bar_set_range(s_vu_bar, 0, 100);
     lv_obj_set_style_bg_color(s_vu_bar, lv_color_hex(0x162030), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_vu_bar, lv_color_hex(COL_PURPLE), LV_PART_INDICATOR);
 
     // 3 Clear, Self-Explanatory Buttons
     lv_obj_t *b_type = makeButton(root, "Type", 122, 42, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(b_type, 0, 298);
+    lv_obj_set_pos(b_type, 0, 254);
     lv_obj_add_event_cb(b_type, onToggleKb, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *b_tts = lv_button_create(root);
     lv_obj_set_size(b_tts, 126, 42);
-    lv_obj_set_pos(b_tts, 132, 298);
+    lv_obj_set_pos(b_tts, 132, 254);
     lv_obj_set_style_bg_color(b_tts, lv_color_hex(COL_CARD_ALT), LV_PART_MAIN);
     lv_obj_set_style_border_color(b_tts, lv_color_hex(COL_GREEN), LV_PART_MAIN);
     lv_obj_set_style_border_width(b_tts, 1, LV_PART_MAIN);
@@ -232,13 +232,13 @@ AppScreen buildAiGhostApp(lv_obj_t *parent)
     lv_obj_center(s_tts_lbl);
 
     lv_obj_t *b_clr = makeButton(root, "New Chat", 122, 42, COL_MUTED, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(b_clr, 268, 298);
+    lv_obj_set_pos(b_clr, 268, 254);
     lv_obj_add_event_cb(b_clr, onClearClick, LV_EVENT_CLICKED, nullptr);
 
-    // Primary Voice Button
+    // Primary Voice Button (inset clear of curved bottom corners)
     s_talk_btn = lv_button_create(root);
-    lv_obj_set_size(s_talk_btn, SCREEN_W - 20, 88);
-    lv_obj_set_pos(s_talk_btn, 0, 350);
+    lv_obj_set_size(s_talk_btn, SCREEN_W - 44, 78);
+    lv_obj_align(s_talk_btn, LV_ALIGN_BOTTOM_MID, 0, -4);
     lv_obj_set_style_bg_color(s_talk_btn, lv_color_hex(0x170E28), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_talk_btn, lv_color_hex(COL_PURPLE), LV_PART_MAIN);
     lv_obj_set_style_border_width(s_talk_btn, 2, LV_PART_MAIN);
@@ -260,15 +260,15 @@ AppScreen buildAiGhostApp(lv_obj_t *parent)
     lv_obj_add_flag(s_kb_panel, LV_OBJ_FLAG_HIDDEN);
 
     s_ta = lv_textarea_create(s_kb_panel);
-    lv_obj_set_size(s_ta, SCREEN_W - 28, 120);
-    lv_obj_align(s_ta, LV_ALIGN_TOP_MID, 0, 4);
+    lv_obj_set_size(s_ta, SCREEN_W - 28, 96);
+    lv_obj_align(s_ta, LV_ALIGN_TOP_MID, 0, 2);
     lv_textarea_set_placeholder_text(s_ta, "Ask GHOST anything...");
     lv_obj_set_style_bg_color(s_ta, lv_color_hex(0x0E1624), LV_PART_MAIN);
     lv_obj_set_style_text_color(s_ta, lv_color_hex(COL_TEXT), LV_PART_MAIN);
     lv_obj_set_style_text_font(s_ta, &lv_font_montserrat_16, LV_PART_MAIN);
 
     lv_obj_t *kb = lv_keyboard_create(s_kb_panel);
-    lv_obj_set_size(kb, SCREEN_W - 22, 290);
+    lv_obj_set_size(kb, SCREEN_W - 22, 260);
     lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_keyboard_set_textarea(kb, s_ta);
     lv_obj_add_event_cb(kb, onKbEvent, LV_EVENT_READY, nullptr);

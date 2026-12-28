@@ -189,22 +189,22 @@ void UiManager::init(lv_display_t *disp)
 
 void UiManager::buildShell()
 {
-    // Top Status Bar
+    // Top Status Bar (inset clear of top curved AMOLED corners)
     s_status_bar = lv_obj_create(s_root_screen);
     lv_obj_set_size(s_status_bar, SCREEN_W, STATUS_BAR_H);
-    lv_obj_set_pos(s_status_bar, 0, 0);
+    lv_obj_set_pos(s_status_bar, 0, SAFE_TOP);
     lv_obj_set_style_bg_color(s_status_bar, lv_color_hex(0x060A10), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_status_bar, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_border_side(s_status_bar, LV_BORDER_SIDE_BOTTOM, LV_PART_MAIN);
     lv_obj_set_style_border_color(s_status_bar, lv_color_hex(COL_BORDER), LV_PART_MAIN);
     lv_obj_set_style_border_width(s_status_bar, 1, LV_PART_MAIN);
     lv_obj_set_style_radius(s_status_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_hor(s_status_bar, 10, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(s_status_bar, 32, LV_PART_MAIN);
     lv_obj_set_style_pad_ver(s_status_bar, 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_status_bar, LV_OBJ_FLAG_SCROLLABLE);
 
     s_back_btn = lv_button_create(s_status_bar);
-    lv_obj_set_size(s_back_btn, 72, 30);
+    lv_obj_set_size(s_back_btn, 66, 28);
     lv_obj_align(s_back_btn, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_set_style_bg_color(s_back_btn, lv_color_hex(COL_CARD_ALT), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_back_btn, lv_color_hex(COL_CYAN), LV_PART_MAIN);
@@ -216,21 +216,21 @@ void UiManager::buildShell()
     lv_obj_center(s_back_lbl);
 
     s_title_lbl = makeLabel(s_status_bar, "CIPHER//OS", &lv_font_montserrat_16, COL_CYAN);
-    lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 80, 0);
+    lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 72, 0);
 
     s_batt_lbl = makeLabel(s_status_bar, "100%", &lv_font_montserrat_14, COL_GREEN);
     lv_obj_align(s_batt_lbl, LV_ALIGN_RIGHT_MID, 0, 0);
 
     s_time_lbl = makeLabel(s_status_bar, "12:00PM", &lv_font_montserrat_14, COL_TEXT);
-    lv_obj_align(s_time_lbl, LV_ALIGN_RIGHT_MID, -52, 0);
+    lv_obj_align(s_time_lbl, LV_ALIGN_RIGHT_MID, -48, 0);
 
     s_net_lbl = makeLabel(s_status_bar, "", &lv_font_montserrat_12, COL_AMBER);
-    lv_obj_align(s_net_lbl, LV_ALIGN_RIGHT_MID, -126, 0);
+    lv_obj_align(s_net_lbl, LV_ALIGN_RIGHT_MID, -118, 0);
 
-    // Main app body container
+    // Main app body container (bounded inside top & bottom safe bezel area)
     s_body = lv_obj_create(s_root_screen);
     lv_obj_set_size(s_body, SCREEN_W, BODY_H);
-    lv_obj_set_pos(s_body, 0, STATUS_BAR_H);
+    lv_obj_set_pos(s_body, 0, SAFE_TOP + STATUS_BAR_H);
     lv_obj_set_style_bg_color(s_body, lv_color_hex(COL_BG), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_body, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_body, 0, LV_PART_MAIN);
@@ -240,8 +240,8 @@ void UiManager::buildShell()
 
     // Floating Toast Banner
     s_toast = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(s_toast, SCREEN_W - 40, 38);
-    lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, STATUS_BAR_H + 8);
+    lv_obj_set_size(s_toast, SCREEN_W - 60, 38);
+    lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, SAFE_TOP + STATUS_BAR_H + 8);
     lv_obj_set_style_bg_color(s_toast, lv_color_hex(0x0D1726), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_toast, LV_OPA_90, LV_PART_MAIN);
     lv_obj_set_style_border_color(s_toast, lv_color_hex(COL_CYAN), LV_PART_MAIN);
@@ -265,7 +265,7 @@ void UiManager::buildShell()
     lv_obj_add_event_cb(s_flash_overlay, onFlashOverlayClick, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *fl = makeLabel(s_flash_overlay, "TAP TO CYCLE (WHITE -> RED -> OFF)",
                              &lv_font_montserrat_14, 0x222222);
-    lv_obj_align(fl, LV_ALIGN_BOTTOM_MID, 0, -24);
+    lv_obj_align(fl, LV_ALIGN_BOTTOM_MID, 0, -48);
 }
 
 void UiManager::clearActiveApp()

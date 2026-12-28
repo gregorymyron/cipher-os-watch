@@ -165,8 +165,8 @@ void wfRefresh(lv_timer_t *)
             }
         }
     } else if (s_face == 1 && s_hr_line && s_min_line && s_sec_line) {
-        constexpr float CX = 115.0f;
-        constexpr float CY = 115.0f;
+        constexpr float CX = 111.0f;
+        constexpr float CY = 111.0f;
         float sec_a = (static_cast<float>(t.tm_sec) / 60.0f) * 6.2831853f - 1.5707963f;
         float min_a = ((static_cast<float>(t.tm_min) + static_cast<float>(t.tm_sec) / 60.0f) / 60.0f) * 6.2831853f - 1.5707963f;
         float hr_a  = ((static_cast<float>(t.tm_hour % 12) + static_cast<float>(t.tm_min) / 60.0f) / 12.0f) * 6.2831853f - 1.5707963f;
@@ -282,7 +282,7 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
 
     if (s_face == 0) {
         // === FACE 0: CYBER HUD + LIVE WEATHER ===
-        s_hero = makeCard(root, SCREEN_W - 24, 168, acc);
+        s_hero = makeCard(root, SCREEN_W - 24, 152, acc);
         lv_obj_align(s_hero, LV_ALIGN_TOP_MID, 0, 0);
         lv_obj_add_flag(s_hero, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(s_hero, onCycleFace, LV_EVENT_CLICKED, nullptr);
@@ -297,24 +297,24 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         lv_obj_align_to(s_sec_lbl, s_hm_lbl, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -6);
 
         s_date_lbl = makeLabel(s_hero, "MON  DEC 28  2026", &lv_font_montserrat_16, COL_TEXT);
-        lv_obj_align(s_date_lbl, LV_ALIGN_BOTTOM_MID, 0, -24);
+        lv_obj_align(s_date_lbl, LV_ALIGN_BOTTOM_MID, 0, -20);
 
         s_weather_lbl = makeLabel(s_hero, "WEATHER READY", &lv_font_montserrat_14, COL_AMBER);
-        lv_obj_align(s_weather_lbl, LV_ALIGN_BOTTOM_MID, 0, -2);
+        lv_obj_align(s_weather_lbl, LV_ALIGN_BOTTOM_MID, 0, 0);
 
         // Telemetry Card
-        lv_obj_t *hud = makeCard(root, SCREEN_W - 24, 122, COL_BORDER);
-        lv_obj_align(hud, LV_ALIGN_TOP_MID, 0, 178);
+        lv_obj_t *hud = makeCard(root, SCREEN_W - 24, 114, COL_BORDER);
+        lv_obj_align(hud, LV_ALIGN_TOP_MID, 0, 160);
         lv_obj_add_flag(hud, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(hud, onDockBtn, LV_EVENT_CLICKED,
                             reinterpret_cast<void *>(static_cast<intptr_t>(AppId::Settings)));
 
         s_batt_val = makeLabel(hud, "BATT 100%", &lv_font_montserrat_14, acc2);
-        lv_obj_align(s_batt_val, LV_ALIGN_TOP_LEFT, 0, 0);
+        lv_obj_align(s_batt_val, LV_ALIGN_TOP_LEFT, 0, -2);
 
         s_batt_bar = lv_bar_create(hud);
-        lv_obj_set_size(s_batt_bar, SCREEN_W - 50, 10);
-        lv_obj_align(s_batt_bar, LV_ALIGN_TOP_MID, 0, 24);
+        lv_obj_set_size(s_batt_bar, SCREEN_W - 50, 9);
+        lv_obj_align(s_batt_bar, LV_ALIGN_TOP_MID, 0, 20);
         lv_bar_set_range(s_batt_bar, 0, 100);
         lv_obj_set_style_bg_color(s_batt_bar, lv_color_hex(0x162233), LV_PART_MAIN);
         lv_obj_set_style_bg_color(s_batt_bar, lv_color_hex(acc2), LV_PART_INDICATOR);
@@ -322,21 +322,21 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         lv_obj_set_style_radius(s_batt_bar, 5, LV_PART_INDICATOR);
 
         s_steps_val = makeLabel(hud, "STEPS: 0  |  INTEL: 0", &lv_font_montserrat_14, COL_TEXT);
-        lv_obj_align(s_steps_val, LV_ALIGN_TOP_LEFT, 0, 44);
+        lv_obj_align(s_steps_val, LV_ALIGN_TOP_LEFT, 0, 38);
 
-        s_net_info = makeLabel(hud, "AP: CIPHER-WATCH -> 192.168.4.1", &lv_font_montserrat_14, COL_AMBER);
-        lv_obj_align(s_net_info, LV_ALIGN_BOTTOM_LEFT, 0, -2);
+        s_net_info = makeLabel(hud, "BT SETUP READY  |  Tap WI-FI to Join", &lv_font_montserrat_14, COL_CYAN);
+        lv_obj_align(s_net_info, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     } else if (s_face == 1) {
         // === FACE 1: NEON ANALOG CHRONOGRAPH ===
-        s_hero = makeCard(root, SCREEN_W - 24, 300, acc);
+        s_hero = makeCard(root, SCREEN_W - 24, 274, acc);
         lv_obj_align(s_hero, LV_ALIGN_TOP_MID, 0, 0);
         lv_obj_set_style_bg_color(s_hero, lv_color_hex(0x03060B), LV_PART_MAIN);
         lv_obj_add_flag(s_hero, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(s_hero, onCycleFace, LV_EVENT_CLICKED, nullptr);
 
         lv_obj_t *dial = lv_obj_create(s_hero);
-        lv_obj_set_size(dial, 234, 234);
-        lv_obj_align(dial, LV_ALIGN_TOP_MID, 0, 2);
+        lv_obj_set_size(dial, 226, 226);
+        lv_obj_align(dial, LV_ALIGN_TOP_MID, 0, -2);
         lv_obj_set_style_bg_color(dial, lv_color_hex(0x050912), LV_PART_MAIN);
         lv_obj_set_style_border_color(dial, lv_color_hex(acc), LV_PART_MAIN);
         lv_obj_set_style_border_width(dial, 2, LV_PART_MAIN);
@@ -348,8 +348,8 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         // 12 Glowing Hour Markers
         for (int h = 0; h < 12; ++h) {
             float a = static_cast<float>(h) * 0.5235988f - 1.5707963f;
-            int tx = static_cast<int>(std::cos(a) * 100.0f);
-            int ty = static_cast<int>(std::sin(a) * 100.0f);
+            int tx = static_cast<int>(std::cos(a) * 96.0f);
+            int ty = static_cast<int>(std::sin(a) * 96.0f);
             lv_obj_t *tk = lv_obj_create(dial);
             bool major = (h % 3 == 0);
             lv_obj_set_size(tk, major ? 8 : 4, major ? 8 : 4);
@@ -383,10 +383,10 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         lv_obj_set_style_radius(cap, LV_RADIUS_CIRCLE, LV_PART_MAIN);
 
         s_analog_sub = makeLabel(s_hero, "CHRONOGRAPH", &lv_font_montserrat_14, acc2);
-        lv_obj_align(s_analog_sub, LV_ALIGN_BOTTOM_MID, 0, -4);
+        lv_obj_align(s_analog_sub, LV_ALIGN_BOTTOM_MID, 0, 0);
     } else if (s_face == 2) {
         // === FACE 2: LIVE MATRIX DIGITAL RAIN ===
-        s_hero = makeCard(root, SCREEN_W - 24, 300, COL_GREEN);
+        s_hero = makeCard(root, SCREEN_W - 24, 274, COL_GREEN);
         lv_obj_align(s_hero, LV_ALIGN_TOP_MID, 0, 0);
         lv_obj_set_style_bg_color(s_hero, lv_color_hex(0x010703), LV_PART_MAIN);
         lv_obj_add_flag(s_hero, LV_OBJ_FLAG_CLICKABLE);
@@ -395,13 +395,13 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         for (int c = 0; c < MAT_COLS; ++c) {
             s_mat_head[c] = (c * 5) % 16;
             s_mat_cols[c] = makeLabel(s_hero, "", &lv_font_montserrat_14, (c % 3 == 0) ? 0x00FF88 : 0x0A6B33);
-            lv_obj_set_pos(s_mat_cols[c], 4 + c * 26, 2);
+            lv_obj_set_pos(s_mat_cols[c], 4 + c * 26, 0);
             lv_obj_clear_flag(s_mat_cols[c], LV_OBJ_FLAG_CLICKABLE);
         }
 
         // Translucent dark time pill floating over matrix rain
         lv_obj_t *tpill = lv_obj_create(s_hero);
-        lv_obj_set_size(tpill, 320, 114);
+        lv_obj_set_size(tpill, 320, 110);
         lv_obj_center(tpill);
         lv_obj_set_style_bg_color(tpill, lv_color_hex(0x000000), LV_PART_MAIN);
         lv_obj_set_style_bg_opa(tpill, LV_OPA_80, LV_PART_MAIN);
@@ -411,14 +411,14 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         lv_obj_clear_flag(tpill, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_clear_flag(tpill, LV_OBJ_FLAG_CLICKABLE);
 
-        s_mat_time = makeLabel(tpill, "00:00:00", &lv_font_montserrat_48, COL_GREEN);
+        s_mat_time = makeLabel(tpill, "12:00 PM", &lv_font_montserrat_48, COL_GREEN);
         lv_obj_align(s_mat_time, LV_ALIGN_TOP_MID, 0, 2);
 
         s_mat_sub = makeLabel(tpill, "MATRIX LIVE", &lv_font_montserrat_14, 0xA0FFCC);
-        lv_obj_align(s_mat_sub, LV_ALIGN_BOTTOM_MID, 0, -4);
+        lv_obj_align(s_mat_sub, LV_ALIGN_BOTTOM_MID, 0, -2);
     } else {
         // === FACE 3: ASTRONOMICAL MOON PHASE & SOLAR ORRERY ===
-        s_hero = makeCard(root, SCREEN_W - 24, 300, COL_PURPLE);
+        s_hero = makeCard(root, SCREEN_W - 24, 274, COL_PURPLE);
         lv_obj_align(s_hero, LV_ALIGN_TOP_MID, 0, 0);
         lv_obj_set_style_bg_color(s_hero, lv_color_hex(0x04030D), LV_PART_MAIN);
         lv_obj_add_flag(s_hero, LV_OBJ_FLAG_CLICKABLE);
@@ -426,8 +426,8 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
 
         // Left side: Animated Solar System Orrery
         lv_obj_t *orr = lv_obj_create(s_hero);
-        lv_obj_set_size(orr, 188, 188);
-        lv_obj_align(orr, LV_ALIGN_TOP_LEFT, 0, 4);
+        lv_obj_set_size(orr, 184, 184);
+        lv_obj_align(orr, LV_ALIGN_TOP_LEFT, 0, 2);
         lv_obj_set_style_bg_opa(orr, LV_OPA_TRANSP, LV_PART_MAIN);
         lv_obj_set_style_border_color(orr, lv_color_hex(0x241B47), LV_PART_MAIN);
         lv_obj_set_style_border_width(orr, 1, LV_PART_MAIN);
@@ -470,7 +470,7 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         // Right side: Live Moon Phase Disc + Time
         lv_obj_t *moon = lv_obj_create(s_hero);
         lv_obj_set_size(moon, 78, 78);
-        lv_obj_align(moon, LV_ALIGN_TOP_RIGHT, -36, 16);
+        lv_obj_align(moon, LV_ALIGN_TOP_RIGHT, -36, 12);
         lv_obj_set_style_bg_color(moon, lv_color_hex(0xEEF4FF), LV_PART_MAIN);
         lv_obj_set_style_border_color(moon, lv_color_hex(0x7090FF), LV_PART_MAIN);
         lv_obj_set_style_border_width(moon, 2, LV_PART_MAIN);
@@ -487,32 +487,32 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
         lv_obj_set_style_radius(s_moon_shadow, LV_RADIUS_CIRCLE, LV_PART_MAIN);
 
         s_orrery_time = makeLabel(s_hero, "12:00 PM", &lv_font_montserrat_28, COL_TEXT);
-        lv_obj_align(s_orrery_time, LV_ALIGN_TOP_RIGHT, -10, 118);
+        lv_obj_align(s_orrery_time, LV_ALIGN_TOP_RIGHT, -10, 112);
 
         s_moon_lbl = makeLabel(s_hero, "MOON PHASE", &lv_font_montserrat_14, COL_PURPLE);
-        lv_obj_align(s_moon_lbl, LV_ALIGN_BOTTOM_MID, 0, -8);
+        lv_obj_align(s_moon_lbl, LV_ALIGN_BOTTOM_MID, 0, -2);
         lv_obj_set_style_text_align(s_moon_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     }
 
-    // Bottom Quick Dock (consistent across all 4 watchfaces!)
-    lv_obj_t *btn_ai = makeButton(root, "GHOST AI", 184, 62, COL_PURPLE, 0x160D26, &lv_font_montserrat_20);
-    lv_obj_align(btn_ai, LV_ALIGN_BOTTOM_LEFT, 0, -64);
+    // Bottom Quick Dock (inset clear of curved bottom corners!)
+    lv_obj_t *btn_ai = makeButton(root, "GHOST AI", 184, 56, COL_PURPLE, 0x160D26, &lv_font_montserrat_20);
+    lv_obj_align(btn_ai, LV_ALIGN_BOTTOM_LEFT, 0, -54);
     lv_obj_add_event_cb(btn_ai, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::AiGhost)));
 
-    lv_obj_t *btn_apps = makeButton(root, "ALL APPS", 184, 62, acc, 0x091A26, &lv_font_montserrat_20);
-    lv_obj_align(btn_apps, LV_ALIGN_BOTTOM_RIGHT, 0, -64);
+    lv_obj_t *btn_apps = makeButton(root, "ALL APPS", 184, 56, acc, 0x091A26, &lv_font_montserrat_20);
+    lv_obj_align(btn_apps, LV_ALIGN_BOTTOM_RIGHT, 0, -54);
     lv_obj_add_event_cb(btn_apps, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::Launcher)));
 
-    lv_obj_t *btn_wifi = makeButton(root, "WI-FI", 120, 50, COL_GREEN, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_align(btn_wifi, LV_ALIGN_BOTTOM_LEFT, 0, -2);
+    lv_obj_t *btn_wifi = makeButton(root, "WI-FI", 112, 44, COL_GREEN, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_align(btn_wifi, LV_ALIGN_BOTTOM_LEFT, 12, -2);
     lv_obj_add_event_cb(btn_wifi, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::WifiRecon)));
 
-    lv_obj_t *btn_arc = makeButton(root, "ARCADE", 120, 50, COL_RED, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_t *btn_arc = makeButton(root, "ARCADE", 112, 44, COL_RED, COL_CARD_ALT, &lv_font_montserrat_14);
     lv_obj_align(btn_arc, LV_ALIGN_BOTTOM_MID, 0, -2);
     lv_obj_add_event_cb(btn_arc, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::Arcade)));
 
-    lv_obj_t *btn_set = makeButton(root, "SETUP", 120, 50, acc, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_align(btn_set, LV_ALIGN_BOTTOM_RIGHT, 0, -2);
+    lv_obj_t *btn_set = makeButton(root, "SETUP", 112, 44, acc, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_align(btn_set, LV_ALIGN_BOTTOM_RIGHT, -12, -2);
     lv_obj_add_event_cb(btn_set, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::Settings)));
 
     wfRefresh(nullptr);

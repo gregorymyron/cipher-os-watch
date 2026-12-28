@@ -95,6 +95,7 @@
     <div class="card">
       <h2>3. GHOST//AI (ZERO HARDCODED GUARDRAILS)</h2>
       <div class="presets">
+        <button class="grn" onclick="aiPreset('free')">★ Free AI (No Key!)</button>
         <button class="sec" onclick="aiPreset('ollama')">Ollama (LAN)</button>
         <button class="sec" onclick="aiPreset('openrouter')">OpenRouter</button>
         <button class="sec" onclick="aiPreset('groq')">Groq</button>
@@ -168,7 +169,8 @@ function wPreset(p){
   if(p==='discord') $('webhook_url').value = 'https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN';
 }
 function aiPreset(p){
-  if(p==='ollama'){$('llm_url').value='http://192.168.1.100:11434/v1/chat/completions';$('llm_model').value='llama3.1';$('llm_api_key').value='';}
+  if(p==='free'){$('llm_url').value='https://text.pollinations.ai/openai';$('llm_model').value='openai';$('llm_api_key').value='';}
+  if(p==='ollama'){$('llm_url').value='http://192.168.0.100:11434/v1/chat/completions';$('llm_model').value='llama3.1';$('llm_api_key').value='';}
   if(p==='openrouter'){$('llm_url').value='https://openrouter.ai/api/v1/chat/completions';$('llm_model').value='mistralai/mistral-small-24b-instruct-2501';}
   if(p==='groq'){$('llm_url').value='https://api.groq.com/openai/v1/chat/completions';$('llm_model').value='llama-3.3-70b-versatile';}
   if(p==='openai'){$('llm_url').value='https://api.openai.com/v1/chat/completions';$('llm_model').value='gpt-4o-mini';}

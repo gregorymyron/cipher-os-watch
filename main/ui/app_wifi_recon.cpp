@@ -131,8 +131,8 @@ void openJoinModal(const WifiApInfo &ap)
     lv_obj_add_event_cb(b_cx, onCancelJoin, LV_EVENT_CLICKED, nullptr);
 
     lv_obj_t *kb = lv_keyboard_create(s_join_modal);
-    lv_obj_set_size(kb, SCREEN_W - 12, 290);
-    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 2);
+    lv_obj_set_size(kb, SCREEN_W - 16, 246);
+    lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_keyboard_set_textarea(kb, s_join_ta);
     lv_obj_set_style_bg_color(kb, lv_color_hex(0x090F18), LV_PART_MAIN);
     lv_obj_add_event_cb(kb, onKbEvent, LV_EVENT_READY, nullptr);
@@ -366,19 +366,19 @@ AppScreen buildWifiReconApp(lv_obj_t *parent)
     for (int i = 0; i < 13; ++i) {
         int x = 6 + i * 28;
         s_ch_bars[i] = lv_bar_create(s_pan_ch);
-        lv_obj_set_size(s_ch_bars[i], 18, 250);
-        lv_obj_set_pos(s_ch_bars[i], x, 48);
+        lv_obj_set_size(s_ch_bars[i], 18, 214);
+        lv_obj_set_pos(s_ch_bars[i], x, 46);
         lv_bar_set_range(s_ch_bars[i], 0, 100);
         lv_obj_set_style_bg_color(s_ch_bars[i], lv_color_hex(0x131D2B), LV_PART_MAIN);
         lv_obj_set_style_bg_color(s_ch_bars[i], lv_color_hex((i == 0 || i == 5 || i == 10) ? COL_CYAN : COL_GREEN), LV_PART_INDICATOR);
 
         s_ch_cnts[i] = makeLabel(s_pan_ch, "0", &lv_font_montserrat_12, COL_AMBER);
-        lv_obj_set_pos(s_ch_cnts[i], x + 4, 28);
+        lv_obj_set_pos(s_ch_cnts[i], x + 4, 26);
 
         char cl[4];
         std::snprintf(cl, sizeof(cl), "%d", i + 1);
         lv_obj_t *nl = makeLabel(s_pan_ch, cl, &lv_font_montserrat_12, COL_MUTED);
-        lv_obj_set_pos(nl, x + 2, 306);
+        lv_obj_set_pos(nl, x + 2, 266);
     }
 
     // Panel 2: Promiscuous Sniffer + Deauth IDS + PCAP
@@ -391,22 +391,22 @@ AppScreen buildWifiReconApp(lv_obj_t *parent)
     lv_obj_clear_flag(s_pan_sniff, LV_OBJ_FLAG_SCROLLABLE);
 
     s_ids_banner = lv_label_create(s_pan_sniff);
-    lv_obj_set_size(s_ids_banner, SCREEN_W - 20, 34);
+    lv_obj_set_size(s_ids_banner, SCREEN_W - 20, 32);
     lv_obj_set_pos(s_ids_banner, 0, 0);
     lv_obj_set_style_bg_opa(s_ids_banner, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_radius(s_ids_banner, 8, LV_PART_MAIN);
-    lv_obj_set_style_pad_top(s_ids_banner, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_top(s_ids_banner, 7, LV_PART_MAIN);
     lv_obj_set_style_text_align(s_ids_banner, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_text_font(s_ids_banner, &lv_font_montserrat_14, LV_PART_MAIN);
 
-    lv_obj_t *scard = makeCard(s_pan_sniff, SCREEN_W - 20, 210, COL_BORDER);
-    lv_obj_set_pos(scard, 0, 42);
-    s_sniff_stats = makeLabel(scard, "", &lv_font_montserrat_16, COL_TEXT);
+    lv_obj_t *scard = makeCard(s_pan_sniff, SCREEN_W - 20, 178, COL_BORDER);
+    lv_obj_set_pos(scard, 0, 38);
+    s_sniff_stats = makeLabel(scard, "", &lv_font_montserrat_14, COL_TEXT);
     lv_obj_set_width(s_sniff_stats, SCREEN_W - 44);
 
     lv_obj_t *b_mon = lv_button_create(s_pan_sniff);
-    lv_obj_set_size(b_mon, 188, 54);
-    lv_obj_set_pos(b_mon, 0, 264);
+    lv_obj_set_size(b_mon, 188, 50);
+    lv_obj_set_pos(b_mon, 0, 224);
     lv_obj_set_style_bg_color(b_mon, lv_color_hex(0x0B2418), LV_PART_MAIN);
     lv_obj_set_style_border_color(b_mon, lv_color_hex(COL_GREEN), LV_PART_MAIN);
     lv_obj_set_style_border_width(b_mon, 1, LV_PART_MAIN);
@@ -415,20 +415,20 @@ AppScreen buildWifiReconApp(lv_obj_t *parent)
     s_sniff_btn_lbl = makeLabel(b_mon, "START MONITOR", &lv_font_montserrat_14, COL_GREEN);
     lv_obj_center(s_sniff_btn_lbl);
 
-    lv_obj_t *b_pcap = makeButton(s_pan_sniff, "REC PCAP (SD)", 188, 54, COL_RED, 0x260A14, &lv_font_montserrat_14);
-    lv_obj_set_pos(b_pcap, 202, 264);
+    lv_obj_t *b_pcap = makeButton(s_pan_sniff, "REC PCAP (SD)", 188, 50, COL_RED, 0x260A14, &lv_font_montserrat_14);
+    lv_obj_set_pos(b_pcap, 202, 224);
     lv_obj_add_event_cb(b_pcap, onToggleSniff, LV_EVENT_CLICKED, reinterpret_cast<void *>(1));
 
-    lv_obj_t *b_chm = makeButton(s_pan_sniff, "CH -", 118, 48, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_16);
-    lv_obj_set_pos(b_chm, 0, 328);
+    lv_obj_t *b_chm = makeButton(s_pan_sniff, "CH -", 118, 46, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_16);
+    lv_obj_set_pos(b_chm, 0, 282);
     lv_obj_add_event_cb(b_chm, onChStep, LV_EVENT_CLICKED, reinterpret_cast<void *>(-1));
 
-    lv_obj_t *b_hop = makeButton(s_pan_sniff, "HOP/LOCK", 136, 48, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(b_hop, 127, 328);
+    lv_obj_t *b_hop = makeButton(s_pan_sniff, "HOP/LOCK", 136, 46, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_set_pos(b_hop, 127, 282);
     lv_obj_add_event_cb(b_hop, onChStep, LV_EVENT_CLICKED, reinterpret_cast<void *>(0));
 
-    lv_obj_t *b_chp = makeButton(s_pan_sniff, "CH +", 118, 48, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_16);
-    lv_obj_set_pos(b_chp, 272, 328);
+    lv_obj_t *b_chp = makeButton(s_pan_sniff, "CH +", 118, 46, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_16);
+    lv_obj_set_pos(b_chp, 272, 282);
     lv_obj_add_event_cb(b_chp, onChStep, LV_EVENT_CLICKED, reinterpret_cast<void *>(1));
 
     setTab(0);

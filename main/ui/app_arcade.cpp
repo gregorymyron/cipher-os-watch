@@ -14,7 +14,7 @@ namespace cipher::ui {
 namespace {
 
 constexpr int ARENA_W = 386;
-constexpr int ARENA_H = 380;
+constexpr int ARENA_H = 342;
 constexpr int BRICK_ROWS = 4;
 constexpr int BRICK_COLS = 7;
 constexpr int BRICK_W = 48;

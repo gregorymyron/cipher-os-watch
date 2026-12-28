@@ -141,6 +141,18 @@ esp_err_t ConfigStore::load()
         }
     }
 
+    // Auto-migrate legacy default (OpenAI URL with no API key -> instant zero-key Pollinations)
+    {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        if (s_cfg.llm_api_key.empty() &&
+            s_cfg.llm_url.find("api.openai.com") != std::string::npos) {
+            s_cfg.llm_url = "https://text.pollinations.ai/openai";
+            s_cfg.llm_model = "openai";
+            ESP_LOGI(TAG, "Migrated keyless OpenAI default -> zero-key Pollinations AI");
+        }
+        xSemaphoreGive(s_mux);
+    }
+
     applyRuntimeSettings();
     ESP_LOGI(TAG, "Config ready (loaded=%d, ssid='%s', model='%s')",
              loaded_nvs, s_cfg.wifi_ssid.c_str(), s_cfg.llm_model.c_str());
@@ -242,7 +254,7 @@ std::string ConfigStore::toJson(bool mask_secrets) const
     cJSON_AddStringToObject(root, "llm_api_key", (mask_secrets && !c.llm_api_key.empty()) ? "********" : c.llm_api_key.c_str());
     cJSON_AddStringToObject(root, "llm_model", c.llm_model.c_str());
     cJSON_AddStringToObject(root, "system_prompt", c.system_prompt.c_str());
-    cJSON_AddNumberToObject(root, "temperature", c.temperature);
+    cJSON_AddNumberToObject(root, "temperature", static_cast<int>(c.temperature * 100.0f + 0.5f) / 100.0);
     cJSON_AddNumberToObject(root, "max_tokens", c.max_tokens);
     cJSON_AddBoolToObject(root, "inject_telemetry", c.inject_telemetry);
 

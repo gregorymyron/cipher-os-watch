@@ -191,7 +191,7 @@ AppScreen buildAudioLabApp(lv_obj_t *parent)
     lv_obj_set_style_pad_all(s_pan_viz, 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_pan_viz, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *scard = makeCard(s_pan_viz, SCREEN_W - 20, 224, COL_CYAN);
+    lv_obj_t *scard = makeCard(s_pan_viz, SCREEN_W - 20, 196, COL_CYAN);
     lv_obj_set_pos(scard, 0, 0);
 
     s_info_lbl = makeLabel(scard, "SPL: -80.0 dBFS   PEAK: 0 Hz", &lv_font_montserrat_14, COL_CYAN);
@@ -199,8 +199,8 @@ AppScreen buildAudioLabApp(lv_obj_t *parent)
 
     for (int i = 0; i < SpectrumSnapshot::BANDS; ++i) {
         s_bars[i] = lv_bar_create(scard);
-        lv_obj_set_size(s_bars[i], 8, 174);
-        lv_obj_set_pos(s_bars[i], 2 + i * 11, 28);
+        lv_obj_set_size(s_bars[i], 8, 146);
+        lv_obj_set_pos(s_bars[i], 2 + i * 11, 26);
         lv_bar_set_range(s_bars[i], 0, 100);
         lv_obj_set_style_bg_color(s_bars[i], lv_color_hex(0x0E1622), LV_PART_MAIN);
         uint32_t col = (i < 8) ? COL_GREEN : ((i < 16) ? COL_CYAN : ((i < 24) ? COL_PURPLE : COL_RED));
@@ -210,8 +210,8 @@ AppScreen buildAudioLabApp(lv_obj_t *parent)
     }
 
     lv_obj_t *b_rec = lv_button_create(s_pan_viz);
-    lv_obj_set_size(b_rec, 188, 56);
-    lv_obj_set_pos(b_rec, 0, 236);
+    lv_obj_set_size(b_rec, 188, 52);
+    lv_obj_set_pos(b_rec, 0, 206);
     lv_obj_set_style_bg_color(b_rec, lv_color_hex(0x280B14), LV_PART_MAIN);
     lv_obj_set_style_border_color(b_rec, lv_color_hex(COL_RED), LV_PART_MAIN);
     lv_obj_set_style_border_width(b_rec, 1, LV_PART_MAIN);
@@ -220,12 +220,12 @@ AppScreen buildAudioLabApp(lv_obj_t *parent)
     s_rec_lbl = makeLabel(b_rec, "REC WAV", &lv_font_montserrat_16, COL_RED);
     lv_obj_center(s_rec_lbl);
 
-    lv_obj_t *b_play = makeButton(s_pan_viz, "PLAY LAST", 188, 56, COL_GREEN, 0x0A2418, &lv_font_montserrat_16);
-    lv_obj_set_pos(b_play, 202, 236);
+    lv_obj_t *b_play = makeButton(s_pan_viz, "PLAY LAST", 188, 52, COL_GREEN, 0x0A2418, &lv_font_montserrat_16);
+    lv_obj_set_pos(b_play, 202, 206);
     lv_obj_add_event_cb(b_play, onPlayLast, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t *vcard = makeCard(s_pan_viz, SCREEN_W - 20, 62, COL_BORDER);
-    lv_obj_set_pos(vcard, 0, 304);
+    lv_obj_t *vcard = makeCard(s_pan_viz, SCREEN_W - 20, 58, COL_BORDER);
+    lv_obj_set_pos(vcard, 0, 268);
     lv_obj_t *vl = makeLabel(vcard, "SPEAKER VOL", &lv_font_montserrat_12, COL_MUTED);
     lv_obj_align(vl, LV_ALIGN_LEFT_MID, 0, 0);
 
@@ -248,7 +248,7 @@ AppScreen buildAudioLabApp(lv_obj_t *parent)
     lv_obj_clear_flag(s_pan_syn, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *b_oct = lv_button_create(s_pan_syn);
-    lv_obj_set_size(b_oct, 210, 46);
+    lv_obj_set_size(b_oct, 210, 44);
     lv_obj_set_pos(b_oct, 0, 0);
     lv_obj_set_style_bg_color(b_oct, lv_color_hex(COL_CARD_ALT), LV_PART_MAIN);
     lv_obj_set_style_border_color(b_oct, lv_color_hex(COL_AMBER), LV_PART_MAIN);
@@ -258,16 +258,16 @@ AppScreen buildAudioLabApp(lv_obj_t *parent)
     s_oct_lbl = makeLabel(b_oct, "OCTAVE: MID (C4)", &lv_font_montserrat_14, COL_AMBER);
     lv_obj_center(s_oct_lbl);
 
-    lv_obj_t *b_arp = makeButton(s_pan_syn, "CYBER ARP!", 168, 46, COL_GREEN, 0x0A2418, &lv_font_montserrat_14);
+    lv_obj_t *b_arp = makeButton(s_pan_syn, "CYBER ARP!", 168, 44, COL_GREEN, 0x0A2418, &lv_font_montserrat_14);
     lv_obj_set_pos(b_arp, 222, 0);
     lv_obj_add_event_cb(b_arp, onArpDemo, LV_EVENT_CLICKED, nullptr);
 
-    // 2 Rows x 4 Giant Neon Synth Pads
+    // 2 Rows x 4 Neon Synth Pads
     for (int i = 0; i < 8; ++i) {
         int col = i % 4;
         int row = i / 4;
-        lv_obj_t *k = makeButton(s_pan_syn, NOTE_NAMES[i], 90, 146, NOTE_COLS[i], 0x0D1422, &lv_font_montserrat_28);
-        lv_obj_set_pos(k, col * 100, 58 + row * 160);
+        lv_obj_t *k = makeButton(s_pan_syn, NOTE_NAMES[i], 90, 134, NOTE_COLS[i], 0x0D1422, &lv_font_montserrat_28);
+        lv_obj_set_pos(k, col * 100, 54 + row * 144);
         lv_obj_add_event_cb(k, onSynthKey, LV_EVENT_PRESSED, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
     }
 

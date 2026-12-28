@@ -70,7 +70,7 @@ th{color:var(--cyn);font-size:11px}
 .tag.up{color:var(--grn);border-color:var(--grn)}
 .tag.loc{color:var(--amb);border-color:var(--amb)}
 </style></head><body>
-<h1><span>CIPHER//OS v2.0</span><span class="badge" id="hdr">ONLINE</span></h1>
+<h1><span>CIPHER//OS v2.2</span><span class="badge" id="hdr">ONLINE</span></h1>
 <div id="toast" class="toast"></div>
 <div class="tabs">
   <div class="tab active" onclick="showTab('tele',this)">TELEMETRY</div>
@@ -121,6 +121,7 @@ th{color:var(--cyn);font-size:11px}
 
 <div id="ai" class="panel">
   <div class="presets">
+    <button class="grn" onclick="preset('free')">★ Free AI (No Key!)</button>
     <button class="sec" onclick="preset('ollama')">Ollama (LAN)</button>
     <button class="sec" onclick="preset('openrouter')">OpenRouter</button>
     <button class="sec" onclick="preset('groq')">Groq</button>
@@ -234,11 +235,12 @@ function showTab(id,el){
   if(id==='intel')loadIntel();
 }
 function preset(p){
-  if(p==='ollama'){$('llm_url').value='http://192.168.1.100:11434/v1/chat/completions';$('llm_model').value='llama3.1';$('llm_api_key').value='';}
+  if(p==='free'){$('llm_url').value='https://text.pollinations.ai/openai';$('llm_model').value='openai';$('llm_api_key').value='';}
+  if(p==='ollama'){$('llm_url').value='http://192.168.0.100:11434/v1/chat/completions';$('llm_model').value='llama3.1';$('llm_api_key').value='';}
   if(p==='openrouter'){$('llm_url').value='https://openrouter.ai/api/v1/chat/completions';$('llm_model').value='mistralai/mistral-small-24b-instruct-2501';}
   if(p==='groq'){$('llm_url').value='https://api.groq.com/openai/v1/chat/completions';$('llm_model').value='llama-3.3-70b-versatile';$('stt_url').value='https://api.groq.com/openai/v1/audio/transcriptions';$('stt_model').value='whisper-large-v3-turbo';}
   if(p==='openai'){$('llm_url').value='https://api.openai.com/v1/chat/completions';$('llm_model').value='gpt-4o-mini';$('stt_url').value='https://api.openai.com/v1/audio/transcriptions';$('stt_model').value='whisper-1';}
-  toast('Preset filled — click Save AI Config');
+  saveCfg();
 }
 function wPreset(p){
   if(p==='ntfy')$('webhook_url').value='https://ntfy.sh/cipher-watch-'+Math.random().toString(36).slice(2,8);
@@ -311,7 +313,8 @@ async function loadIntel(){
   $('ble_tbl').innerHTML=d.ble_devs.length?('<table><tr><th>NAME</th><th>TAG</th><th>RSSI</th><th>MAC</th></tr>'+d.ble_devs.map(b=>`<tr><td>${b.name}</td><td>${b.tracker?'[!] ':''}${b.tag}</td><td>${b.rssi}</td><td>${b.mac}</td></tr>`).join('')+'</table>'):'<div class="msg">No BLE devices cached yet.</div>';
 }
 async function askAi(){
-  $('ai_out').textContent='[GHOST] Thinking...';
+  $('ai_out').textContent='[GHOST] Saving config & thinking...';
+  await saveCfg();
   const r=await (await fetch('/api/ai',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:$('ai_q').value})})).json();
   $('ai_out').textContent=r.reply||('Error: '+r.error);
 }

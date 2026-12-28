@@ -144,7 +144,7 @@ AppScreen buildFileVaultApp(lv_obj_t *parent)
     lv_obj_add_event_cb(b_mnt, onMountSd, LV_EVENT_CLICKED, nullptr);
 
     s_list_box = lv_obj_create(root);
-    lv_obj_set_size(s_list_box, SCREEN_W - 20, 224);
+    lv_obj_set_size(s_list_box, SCREEN_W - 20, 198);
     lv_obj_set_pos(s_list_box, 0, 44);
     lv_obj_set_style_bg_color(s_list_box, lv_color_hex(COL_CARD), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_list_box, lv_color_hex(COL_BORDER), LV_PART_MAIN);
@@ -154,8 +154,8 @@ AppScreen buildFileVaultApp(lv_obj_t *parent)
     lv_obj_set_style_pad_row(s_list_box, 6, LV_PART_MAIN);
 
     lv_obj_t *pbox = lv_obj_create(root);
-    lv_obj_set_size(pbox, SCREEN_W - 20, 162);
-    lv_obj_set_pos(pbox, 0, 276);
+    lv_obj_set_size(pbox, SCREEN_W - 20, 146);
+    lv_obj_set_pos(pbox, 0, 248);
     lv_obj_set_style_bg_color(pbox, lv_color_hex(0x060A10), LV_PART_MAIN);
     lv_obj_set_style_border_color(pbox, lv_color_hex(COL_BORDER), LV_PART_MAIN);
     lv_obj_set_style_radius(pbox, 10, LV_PART_MAIN);

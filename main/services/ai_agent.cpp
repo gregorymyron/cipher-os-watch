@@ -266,6 +266,10 @@ std::string AiAgent::transcribeWav(const std::vector<uint8_t> &wav, std::string 
     esp_http_client_cleanup(client);
     free(payload);
 
+    if (code == 401 || code == 403) {
+        err_out = "Voice-to-Text needs a Groq/OpenAI API key — tap [Type] to chat free right now!";
+        return {};
+    }
     if (err != ESP_OK || code < 200 || code >= 300) {
         char buf[96];
         std::snprintf(buf, sizeof(buf), "STT HTTP %d (%s)", code, esp_err_to_name(err));
@@ -364,11 +368,20 @@ std::string AiAgent::chatCompletion(const std::string &user_text, std::string &e
     cJSON_free(body_str);
 
     std::string resp_str(acc.body.begin(), acc.body.end());
+    if (code == 401 || code == 403) {
+        err_out = "API key missing or rejected (HTTP " + std::to_string(code) +
+                  "). Pick 'Free AI (No Key)' preset or paste a valid API key!";
+        return {};
+    }
     if (err != ESP_OK || code < 200 || code >= 300) {
-        char buf[160];
-        std::snprintf(buf, sizeof(buf), "LLM HTTP %d (%s): %.80s",
-                      code, esp_err_to_name(err), resp_str.c_str());
-        err_out = buf;
+        if (code == 0) {
+            err_out = "Cannot reach " + cfg.llm_url + " (" + esp_err_to_name(err) +
+                      "). Check Wi-Fi or server IP.";
+        } else {
+            char buf[180];
+            std::snprintf(buf, sizeof(buf), "LLM HTTP %d: %.120s", code, resp_str.c_str());
+            err_out = buf;
+        }
         return {};
     }
 

@@ -122,7 +122,7 @@ AppScreen buildToolkitApp(lv_obj_t *parent)
     lv_obj_set_style_bg_color(root, lv_color_hex(COL_BG), LV_PART_MAIN);
     lv_obj_set_style_border_width(root, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(root, 10, LV_PART_MAIN);
-    lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(root, LV_DIR_VER);
 
     // TOTP 2FA Vault Card
     lv_obj_t *c1 = makeCard(root, SCREEN_W - 20, 146, COL_CYAN);

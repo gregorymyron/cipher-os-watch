@@ -328,7 +328,7 @@ AppScreen buildBleRadarApp(lv_obj_t *parent)
 
     // Interactive Trackpad Touch Surface
     lv_obj_t *pad = lv_obj_create(s_pan_pad);
-    lv_obj_set_size(pad, SCREEN_W - 20, 274);
+    lv_obj_set_size(pad, SCREEN_W - 20, 232);
     lv_obj_set_pos(pad, 0, 44);
     lv_obj_set_style_bg_color(pad, lv_color_hex(0x070D17), LV_PART_MAIN);
     lv_obj_set_style_border_color(pad, lv_color_hex(COL_CYAN), LV_PART_MAIN);
@@ -345,20 +345,20 @@ AppScreen buildBleRadarApp(lv_obj_t *parent)
     lv_obj_clear_flag(plbl, LV_OBJ_FLAG_CLICKABLE);
 
     // Mouse Click & Scroll Row
-    lv_obj_t *b_lclk = makeButton(s_pan_pad, "LEFT CLICK", 136, 56, COL_GREEN, 0x0A2418, &lv_font_montserrat_14);
-    lv_obj_set_pos(b_lclk, 0, 328);
+    lv_obj_t *b_lclk = makeButton(s_pan_pad, "LEFT CLICK", 136, 54, COL_GREEN, 0x0A2418, &lv_font_montserrat_14);
+    lv_obj_set_pos(b_lclk, 0, 286);
     lv_obj_add_event_cb(b_lclk, onMouseBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(1));
 
-    lv_obj_t *b_rclk = makeButton(s_pan_pad, "RIGHT CLICK", 136, 56, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(b_rclk, 144, 328);
+    lv_obj_t *b_rclk = makeButton(s_pan_pad, "RIGHT CLICK", 136, 54, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_set_pos(b_rclk, 144, 286);
     lv_obj_add_event_cb(b_rclk, onMouseBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(2));
 
-    lv_obj_t *b_sup = makeButton(s_pan_pad, "UP", 48, 56, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_12);
-    lv_obj_set_pos(b_sup, 288, 328);
+    lv_obj_t *b_sup = makeButton(s_pan_pad, "UP", 48, 54, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_12);
+    lv_obj_set_pos(b_sup, 288, 286);
     lv_obj_add_event_cb(b_sup, onMouseBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(3));
 
-    lv_obj_t *b_sdn = makeButton(s_pan_pad, "DN", 48, 56, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_12);
-    lv_obj_set_pos(b_sdn, 342, 328);
+    lv_obj_t *b_sdn = makeButton(s_pan_pad, "DN", 48, 54, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_12);
+    lv_obj_set_pos(b_sdn, 342, 286);
     lv_obj_add_event_cb(b_sdn, onMouseBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(4));
 
     setBleTab(0);

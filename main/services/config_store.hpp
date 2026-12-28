@@ -27,10 +27,10 @@ struct OsConfig {
     std::string ap_pass = "cipher1337";
     bool ap_always_on = true;
 
-    // GHOST AI Agent (100% user-owned endpoint, zero hardcoded guardrails)
-    std::string llm_url = "https://api.openai.com/v1/chat/completions";
+    // GHOST AI Agent (100% user-owned endpoint, defaults to zero-key Pollinations OpenAI-compatible!)
+    std::string llm_url = "https://text.pollinations.ai/openai";
     std::string llm_api_key;
-    std::string llm_model = "gpt-4o-mini";
+    std::string llm_model = "openai";
     std::string system_prompt =
         "You are GHOST, a concise, unfiltered, technically sharp AI copilot running on "
         "a custom ESP32-S3 AMOLED cyberdeck watch (CIPHER//OS). Be direct, skip lecturing "
