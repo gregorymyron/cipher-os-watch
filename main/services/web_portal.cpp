@@ -70,7 +70,7 @@ th{color:var(--cyn);font-size:11px}
 .tag.up{color:var(--grn);border-color:var(--grn)}
 .tag.loc{color:var(--amb);border-color:var(--amb)}
 </style></head><body>
-<h1><span>CIPHER//OS v2.2</span><span class="badge" id="hdr">ONLINE</span></h1>
+<h1><span>CIPHER//OS v2.3</span><span class="badge" id="hdr">ONLINE</span></h1>
 <div id="toast" class="toast"></div>
 <div class="tabs">
   <div class="tab active" onclick="showTab('tele',this)">TELEMETRY</div>
@@ -130,14 +130,14 @@ th{color:var(--cyn);font-size:11px}
   <label>LLM Chat Completions URL</label><input id="llm_url">
   <div class="row">
     <div><label>Model</label><input id="llm_model"></div>
-    <div><label>API Key (leave blank for Ollama)</label><input id="llm_api_key" type="password"></div>
+    <div><label>API Key (leave blank for Free/Ollama)</label><input id="llm_api_key" type="password"></div>
   </div>
   <label>Custom System Prompt (Zero Hardcoded Guardrails)</label><textarea id="system_prompt"></textarea>
   <div class="row">
     <div><label>Temperature</label><input id="temperature" type="number" step="0.1"></div>
     <div><label>Max Tokens</label><input id="max_tokens" type="number"></div>
   </div>
-  <label><input type="checkbox" id="inject_telemetry" style="width:auto"> Inject Live Watch Telemetry &amp; Weather</label>
+  <label><input type="checkbox" id="inject_telemetry" style="width:auto"> Inject Live Watch Telemetry, Weather &amp; BTC</label>
   <label>Whisper STT URL (Voice Input)</label><input id="stt_url">
   <div class="row">
     <div><label>STT Model</label><input id="stt_model"></div>
@@ -159,7 +159,7 @@ th{color:var(--cyn);font-size:11px}
 
 <div id="net" class="panel">
   <div class="row">
-    <div><label>Home Wi-Fi SSID (for Internet / AI / Weather / Upload)</label><input id="wifi_ssid"></div>
+    <div><label>Home Wi-Fi SSID (for Internet / AI / Weather / BTC)</label><input id="wifi_ssid"></div>
     <div><label>Home Wi-Fi Password</label><input id="wifi_pass" type="password"></div>
   </div>
   <div class="row">
@@ -170,10 +170,11 @@ th{color:var(--cyn);font-size:11px}
   <div class="row">
     <div><label>Watchface</label>
       <select id="watchface_idx">
-        <option value="0">0 - Cyber HUD + Weather</option>
+        <option value="0">0 - Cyber HUD + Weather + BTC</option>
         <option value="1">1 - Neon Analog Chronograph</option>
         <option value="2">2 - Matrix Digital Rain</option>
         <option value="3">3 - Astronomical Moon Orrery</option>
+        <option value="4">4 - GHOSTGOTCHI Cyber-Pet</option>
       </select>
     </div>
     <div><label>Neon Color Theme</label>
@@ -184,6 +185,26 @@ th{color:var(--cyn);font-size:11px}
         <option value="3">Ultraviolet</option>
       </select>
     </div>
+  </div>
+  <div class="row">
+    <div><label>Wake-on-LAN PC Name</label><input id="wol_name" placeholder="Home PC"></div>
+    <div><label>Wake-on-LAN PC MAC</label><input id="wol_mac" placeholder="AA:BB:CC:DD:EE:FF"></div>
+  </div>
+  <div class="row">
+    <div><label>Smart Home Button 1 Label</label><input id="smart1_name"></div>
+    <div><label>Smart Home 1 URL (HA / Webhook)</label><input id="smart1_url"></div>
+  </div>
+  <div class="row">
+    <div><label>Smart 1 Bearer Token (optional)</label><input id="smart1_token" type="password"></div>
+    <div><label>Smart 1 JSON Body (blank = GET)</label><input id="smart1_body" placeholder='{"entity_id":"light.desk"}'></div>
+  </div>
+  <div class="row">
+    <div><label>Smart Home Button 2 Label</label><input id="smart2_name"></div>
+    <div><label>Smart Home 2 URL</label><input id="smart2_url"></div>
+  </div>
+  <div class="row">
+    <div><label>Smart 2 Bearer Token (optional)</label><input id="smart2_token" type="password"></div>
+    <div><label>Smart 2 JSON Body (blank = GET)</label><input id="smart2_body"></div>
   </div>
   <div class="row">
     <div><label>POSIX Timezone</label><input id="timezone"></div>
@@ -249,14 +270,14 @@ function wPreset(p){
 }
 async function loadCfg(){
   const c=await (await fetch('/api/config')).json();
-  ['wifi_ssid','wifi_pass','ap_ssid','ap_pass','llm_url','llm_api_key','llm_model','system_prompt','temperature','max_tokens','stt_url','stt_api_key','stt_model','tts_url','tts_api_key','tts_model','tts_voice','webhook_url','timezone','brightness','sleep_timeout_sec','speaker_volume','watchface_idx','theme_idx'].forEach(k=>{if($(k))$(k).value=c[k]??'';});
+  ['wifi_ssid','wifi_pass','ap_ssid','ap_pass','llm_url','llm_api_key','llm_model','system_prompt','temperature','max_tokens','stt_url','stt_api_key','stt_model','tts_url','tts_api_key','tts_model','tts_voice','webhook_url','wol_name','wol_mac','smart1_name','smart1_url','smart1_token','smart1_body','smart2_name','smart2_url','smart2_token','smart2_body','timezone','brightness','sleep_timeout_sec','speaker_volume','watchface_idx','theme_idx'].forEach(k=>{if($(k))$(k).value=c[k]??'';});
   ['ap_always_on','inject_telemetry','tts_enabled','wrist_wake','shake_to_ai','deauth_ids_alert','auto_upload_intel','weather_fahrenheit'].forEach(k=>{if($(k))$(k).checked=!!c[k];});
   $('totp_json').value=JSON.stringify(c.totp_accounts||[],null,2);
   $('macros_json').value=JSON.stringify(c.ble_macros||[],null,2);
 }
 async function saveCfg(){
   const body={};
-  ['wifi_ssid','wifi_pass','ap_ssid','ap_pass','llm_url','llm_api_key','llm_model','system_prompt','stt_url','stt_api_key','stt_model','tts_url','tts_api_key','tts_model','tts_voice','webhook_url','timezone'].forEach(k=>{if($(k))body[k]=$(k).value;});
+  ['wifi_ssid','wifi_pass','ap_ssid','ap_pass','llm_url','llm_api_key','llm_model','system_prompt','stt_url','stt_api_key','stt_model','tts_url','tts_api_key','tts_model','tts_voice','webhook_url','wol_name','wol_mac','smart1_name','smart1_url','smart1_token','smart1_body','smart2_name','smart2_url','smart2_token','smart2_body','timezone'].forEach(k=>{if($(k))body[k]=$(k).value;});
   ['max_tokens','brightness','sleep_timeout_sec','speaker_volume','watchface_idx','theme_idx'].forEach(k=>{if($(k))body[k]=parseInt($(k).value)||0;});
   body.temperature=parseFloat($('temperature').value)||0.7;
   ['ap_always_on','inject_telemetry','tts_enabled','wrist_wake','shake_to_ai','deauth_ids_alert','auto_upload_intel','weather_fahrenheit'].forEach(k=>{if($(k))body[k]=$(k).checked;});

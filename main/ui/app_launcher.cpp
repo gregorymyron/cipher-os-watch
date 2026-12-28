@@ -17,14 +17,14 @@ struct AppTile {
 
 constexpr AppTile TILES[] = {
     {AppId::AiGhost,   "GHOST AI",    "Unchained Voice AI",   COL_PURPLE},
-    {AppId::Arcade,    "NEON ARCADE", "Tilt Brick Breaker",   COL_RED},
+    {AppId::Arcade,    "NEON ARCADE", "Breaker+Reflex+Simon", COL_RED},
     {AppId::WifiRecon, "WI-FI RECON", "Scan + IDS + PCAP",    COL_GREEN},
     {AppId::BleRadar,  "BLUETOOTH",   "Cam + Trackpad + Rad", COL_AMBER},
     {AppId::AudioLab,  "AUDIO SYNTH", "Visualizer + Synth",   COL_CYAN},
     {AppId::ImuLab,    "MOTION",      "Zero-Cal Level + IMU", COL_GREEN},
-    {AppId::Settings,  "SETUP & HELP","Faces, Theme, Wi-Fi",  COL_CYAN},
+    {AppId::Settings,  "SETUP & HELP","5 Faces, Theme, Wi-Fi",COL_CYAN},
     {AppId::PwrSys,    "HARDWARE",    "Battery + I2C + Buzz", COL_AMBER},
-    {AppId::Toolkit,   "TOOLS",       "2FA + Torch + Timer",  COL_RED},
+    {AppId::Toolkit,   "OPS & TOOLS", "WoL + BTC + Smart+2FA",COL_RED},
     {AppId::FileVault, "FILES",       "Vault + Intel + WAV",  COL_CYAN},
 };
 

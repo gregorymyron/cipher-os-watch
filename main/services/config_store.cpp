@@ -284,6 +284,21 @@ std::string ConfigStore::toJson(bool mask_secrets) const
     cJSON_AddNumberToObject(root, "imu_pitch_offset", c.imu_pitch_offset);
     cJSON_AddNumberToObject(root, "imu_roll_offset", c.imu_roll_offset);
     cJSON_AddNumberToObject(root, "arcade_high_score", c.arcade_high_score);
+    cJSON_AddNumberToObject(root, "reflex_best_ms", c.reflex_best_ms);
+    cJSON_AddNumberToObject(root, "simon_best_lvl", c.simon_best_lvl);
+    cJSON_AddNumberToObject(root, "pet_xp", c.pet_xp);
+    cJSON_AddNumberToObject(root, "pet_pets", c.pet_pets);
+
+    cJSON_AddStringToObject(root, "wol_name", c.wol_name.c_str());
+    cJSON_AddStringToObject(root, "wol_mac", c.wol_mac.c_str());
+    cJSON_AddStringToObject(root, "smart1_name", c.smart1_name.c_str());
+    cJSON_AddStringToObject(root, "smart1_url", c.smart1_url.c_str());
+    cJSON_AddStringToObject(root, "smart1_token", (mask_secrets && !c.smart1_token.empty()) ? "********" : c.smart1_token.c_str());
+    cJSON_AddStringToObject(root, "smart1_body", c.smart1_body.c_str());
+    cJSON_AddStringToObject(root, "smart2_name", c.smart2_name.c_str());
+    cJSON_AddStringToObject(root, "smart2_url", c.smart2_url.c_str());
+    cJSON_AddStringToObject(root, "smart2_token", (mask_secrets && !c.smart2_token.empty()) ? "********" : c.smart2_token.c_str());
+    cJSON_AddStringToObject(root, "smart2_body", c.smart2_body.c_str());
 
     cJSON *totp_arr = cJSON_AddArrayToObject(root, "totp_accounts");
     for (const auto &acc : c.totp_accounts) {
@@ -359,6 +374,21 @@ bool ConfigStore::applyJson(const std::string &json_str)
     readFloat(root, "imu_pitch_offset", s_cfg.imu_pitch_offset);
     readFloat(root, "imu_roll_offset", s_cfg.imu_roll_offset);
     readInt(root, "arcade_high_score", s_cfg.arcade_high_score);
+    readInt(root, "reflex_best_ms", s_cfg.reflex_best_ms);
+    readInt(root, "simon_best_lvl", s_cfg.simon_best_lvl);
+    readInt(root, "pet_xp", s_cfg.pet_xp);
+    readInt(root, "pet_pets", s_cfg.pet_pets);
+
+    readStr(root, "wol_name", s_cfg.wol_name);
+    readStr(root, "wol_mac", s_cfg.wol_mac);
+    readStr(root, "smart1_name", s_cfg.smart1_name);
+    readStr(root, "smart1_url", s_cfg.smart1_url);
+    readStr(root, "smart1_token", s_cfg.smart1_token);
+    readStr(root, "smart1_body", s_cfg.smart1_body);
+    readStr(root, "smart2_name", s_cfg.smart2_name);
+    readStr(root, "smart2_url", s_cfg.smart2_url);
+    readStr(root, "smart2_token", s_cfg.smart2_token);
+    readStr(root, "smart2_body", s_cfg.smart2_body);
 
     cJSON *totp_arr = cJSON_GetObjectItemCaseSensitive(root, "totp_accounts");
     if (cJSON_IsArray(totp_arr)) {

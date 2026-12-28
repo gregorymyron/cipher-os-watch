@@ -10,6 +10,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -32,6 +33,8 @@ SemaphoreHandle_t s_mux = nullptr;
 AiStatus s_status = {};
 std::vector<ChatMessage> s_history;
 std::atomic<bool> s_busy{false};
+std::vector<uint8_t> s_pending_wav;
+std::atomic<int64_t> s_rec_start_us{0};
 
 struct HttpAccum {
     std::vector<uint8_t> body;
@@ -71,25 +74,48 @@ void aiWorkerTask(void *arg)
     if (job->is_voice) {
         auto wav = AudioEngine::instance().stopVoiceCaptureAsWav();
         if (wav.empty()) {
+            std::string aerr = AudioEngine::instance().getLastError();
             xSemaphoreTake(s_mux, portMAX_DELAY);
             s_status.state = AiState::Error;
-            s_status.status_text = "AUDIO TOO SHORT";
-            s_status.last_error = "Hold mic longer to capture speech.";
+            s_status.status_text = aerr.empty() ? "AUDIO TOO SHORT" : "MIC ERROR";
+            s_status.last_error = aerr.empty()
+                ? "Speak for at least 1 second before tapping STOP."
+                : aerr;
             xSemaphoreGive(s_mux);
             delete job;
             s_busy.store(false);
             vTaskDelete(nullptr);
             return;
         }
-        // Transcribe via Whisper-compatible STT
+        // Check upfront if STT API key is missing so user gets clear feedback + recorded duration
+        auto cfg = ConfigStore::instance().get();
+        std::string stt_key = cfg.stt_api_key.empty() ? cfg.llm_api_key : cfg.stt_api_key;
+        bool needs_key = (cfg.stt_url.find("openai.com") != std::string::npos ||
+                          cfg.stt_url.find("groq.com") != std::string::npos);
+        if (needs_key && stt_key.empty()) {
+            float secs = static_cast<float>(wav.size() > 44 ? (wav.size() - 44) : 0) / 32000.0f;
+            char msg[220];
+            std::snprintf(msg, sizeof(msg),
+                          "Mic captured %.1fs OK! Voice-to-Text needs a FREE Groq key (console.groq.com) in Companion Deck — or tap [Type] to chat FREE right now!",
+                          secs);
+            xSemaphoreTake(s_mux, portMAX_DELAY);
+            s_status.state = AiState::Error;
+            s_status.status_text = "MIC OK - NEED STT KEY";
+            s_status.last_error = msg;
+            xSemaphoreGive(s_mux);
+            delete job;
+            s_busy.store(false);
+            vTaskDelete(nullptr);
+            return;
+        }
+
+        s_pending_wav = std::move(wav);
         xSemaphoreTake(s_mux, portMAX_DELAY);
         s_status.state = AiState::Transcribing;
         s_status.status_text = "TRANSCRIBING...";
         xSemaphoreGive(s_mux);
 
-        // Call internal query pipeline
-        std::string reply = ai.querySync("__VOICE_WAV_INTERNAL__" + std::to_string(wav.size()), &err);
-        (void)reply;
+        ai.querySync("__VOICE_WAV_INTERNAL__", &err);
     } else {
         ai.querySync(prompt, &err);
     }
@@ -98,9 +124,6 @@ void aiWorkerTask(void *arg)
     s_busy.store(false);
     vTaskDelete(nullptr);
 }
-
-// Holds captured WAV for async voice job without copying through std::string
-std::vector<uint8_t> s_pending_wav;
 
 } // namespace
 
@@ -142,13 +165,16 @@ std::vector<ChatMessage> AiAgent::getHistory() const
 
 void AiAgent::clearHistory()
 {
+    if (AudioEngine::instance().isVoiceCapturing()) {
+        AudioEngine::instance().stopVoiceCaptureAsWav();
+    }
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_history.clear();
     s_status.last_user.clear();
     s_status.last_reply.clear();
     s_status.last_error.clear();
     s_status.state = AiState::Idle;
-    s_status.status_text = "HISTORY CLEARED";
+    s_status.status_text = "READY";
     xSemaphoreGive(s_mux);
 }
 
@@ -161,22 +187,8 @@ void AiAgent::appendHistory(const std::string &role, const std::string &content)
     }
     xSemaphoreGive(s_mux);
 
-    // Append JSONL log to SD/SPIFFS
-    std::string path = BoardHal::instance().getDataRoot() + "/ai_history.jsonl";
-    FILE *f = std::fopen(path.c_str(), "ab");
-    if (f) {
-        cJSON *obj = cJSON_CreateObject();
-        cJSON_AddNumberToObject(obj, "ts", static_cast<double>(time(nullptr)));
-        cJSON_AddStringToObject(obj, "role", role.c_str());
-        cJSON_AddStringToObject(obj, "content", content.c_str());
-        char *line = cJSON_PrintUnformatted(obj);
-        if (line) {
-            std::fprintf(f, "%s\n", line);
-            cJSON_free(line);
-        }
-        cJSON_Delete(obj);
-        std::fclose(f);
-    }
+    // Offload SPIFFS JSONL write to DataSync's internal-DRAM worker (safe from PSRAM stack!)
+    DataSync::instance().logAiTurn(role, content);
 }
 
 std::string AiAgent::buildSystemPrompt() const
@@ -540,7 +552,12 @@ esp_err_t AiAgent::startVoiceRecord()
     if (s_busy.load()) return ESP_ERR_INVALID_STATE;
     esp_err_t err = AudioEngine::instance().startVoiceCapture();
     if (err == ESP_OK) {
-        setState(AiState::Recording, "LISTENING...");
+        s_rec_start_us.store(esp_timer_get_time());
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_status.last_error.clear();
+        s_status.state = AiState::Recording;
+        s_status.status_text = "LISTENING...";
+        xSemaphoreGive(s_mux);
         BoardHal::instance().haptic(HapticPattern::Click);
     }
     return err;
@@ -548,16 +565,20 @@ esp_err_t AiAgent::startVoiceRecord()
 
 esp_err_t AiAgent::stopVoiceAndQueryAsync()
 {
-    if (!AudioEngine::instance().isVoiceCapturing()) return ESP_ERR_INVALID_STATE;
-    if (s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
-    s_pending_wav = AudioEngine::instance().stopVoiceCaptureAsWav();
-    if (s_pending_wav.empty()) {
-        s_busy.store(false);
-        setState(AiState::Error, "TOO SHORT");
-        return ESP_ERR_INVALID_SIZE;
+    int64_t elapsed_us = esp_timer_get_time() - s_rec_start_us.load();
+    if (AudioEngine::instance().isVoiceCapturing() && elapsed_us < 650000LL) {
+        // Ignore accidental capacitive touch bounce right after starting recording
+        return ESP_ERR_INVALID_ARG;
     }
-    auto *job = new AsyncJob{false, "__VOICE_WAV_INTERNAL__"};
-    xTaskCreatePinnedToCore(aiWorkerTask, "ghost_voice", 12288, job, 3, nullptr, 0);
+    if (s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
+    setState(AiState::Transcribing, "PROCESSING AUDIO...");
+    auto *job = new AsyncJob{true, ""};
+    if (xTaskCreatePinnedToCore(aiWorkerTask, "ghost_voice", 12288, job, 3, nullptr, 0) != pdPASS) {
+        delete job;
+        s_busy.store(false);
+        setState(AiState::Error, "TASK ALLOC ERR");
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
@@ -565,8 +586,13 @@ void AiAgent::cancelVoiceRecord()
 {
     if (AudioEngine::instance().isVoiceCapturing()) {
         (void)AudioEngine::instance().stopVoiceCaptureAsWav();
-        setState(AiState::Idle, "CANCELLED");
     }
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    if (s_status.state == AiState::Recording) {
+        s_status.state = AiState::Idle;
+        s_status.status_text = "READY";
+    }
+    xSemaphoreGive(s_mux);
 }
 
 } // namespace cipher

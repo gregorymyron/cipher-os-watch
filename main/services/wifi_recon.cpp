@@ -7,6 +7,7 @@
 #include <ctime>
 
 #include "esp_event.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_sntp.h"
@@ -375,14 +376,17 @@ esp_err_t WifiRecon::applyConfig()
 void WifiRecon::applyConfigAsync()
 {
     if (s_apply_pending.exchange(true)) return;
-    xTaskCreatePinnedToCore(
-        [](void *arg) {
-            vTaskDelay(pdMS_TO_TICKS(450));
-            s_apply_pending.store(false);
-            static_cast<WifiRecon *>(arg)->applyConfig();
-            vTaskDelete(nullptr);
-        },
-        "wifi_apply", 4096, this, 4, nullptr, 0);
+    if (xTaskCreatePinnedToCoreWithCaps(
+            [](void *arg) {
+                vTaskDelay(pdMS_TO_TICKS(450));
+                s_apply_pending.store(false);
+                static_cast<WifiRecon *>(arg)->applyConfig();
+                vTaskDelete(nullptr);
+            },
+            "wifi_apply", 4096, this, 4, nullptr, 0,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
+        s_apply_pending.store(false);
+    }
 }
 
 esp_err_t WifiRecon::connectSta(const std::string &ssid, const std::string &pass)
@@ -547,7 +551,8 @@ esp_err_t WifiRecon::startSniffer(bool record_pcap, bool hop_channels, uint8_t f
     esp_wifi_set_channel(s_sniffer_ch.load(), WIFI_SECOND_CHAN_NONE);
 
     s_sniffer_active.store(true);
-    xTaskCreatePinnedToCore(snifferTaskEntry, "wifi_sniffer", 4096, this, 3, &s_sniffer_task, 1);
+    xTaskCreatePinnedToCoreWithCaps(snifferTaskEntry, "wifi_sniffer", 4096, this, 3, &s_sniffer_task, 1,
+                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     ESP_LOGI(TAG, "Promiscuous sniffer started (pcap=%d, hop=%d)", can_record, hop_channels);
     return ESP_OK;
 }

@@ -44,6 +44,8 @@ public:
     esp_err_t startVoiceCapture();
     std::vector<uint8_t> stopVoiceCaptureAsWav();
     bool isVoiceCapturing() const;
+    uint32_t getVoiceElapsedMs() const;
+    std::string getLastError() const;
 
     // Playback (ES8311 DAC + NS4150B Speaker Amp)
     esp_err_t playTone(float freq_hz, int duration_ms);

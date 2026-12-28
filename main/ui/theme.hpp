@@ -21,10 +21,10 @@ constexpr uint32_t COL_MUTED    = 0x7A8FA8;
 
 constexpr int SCREEN_W      = 410;
 constexpr int SCREEN_H      = 502;
-constexpr int SAFE_TOP      = 20;  // Clear top curved AMOLED bezel
-constexpr int SAFE_BOT      = 24;  // Clear bottom curved AMOLED bezel
+constexpr int SAFE_TOP      = 22;  // Clear top curved AMOLED bezel
+constexpr int SAFE_BOT      = 26;  // Clear bottom curved AMOLED bezel
 constexpr int STATUS_BAR_H  = 38;
-constexpr int BODY_H        = SCREEN_H - SAFE_TOP - STATUS_BAR_H - SAFE_BOT; // 420px
+constexpr int BODY_H        = SCREEN_H - SAFE_TOP - STATUS_BAR_H - SAFE_BOT; // 416px
 
 inline std::atomic<int> &activeThemeStorage()
 {

@@ -175,6 +175,11 @@ void UiManager::init(lv_display_t *disp)
     lv_obj_add_event_cb(s_root_screen, onTouchActivity, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(s_root_screen, onScreenGesture, LV_EVENT_GESTURE, nullptr);
 
+    // Ensure EVERY touch anywhere (including child buttons/sliders) resets auto-sleep
+    for (lv_indev_t *indev = lv_indev_get_next(nullptr); indev != nullptr; indev = lv_indev_get_next(indev)) {
+        lv_indev_add_event_cb(indev, onTouchActivity, LV_EVENT_PRESSED, nullptr);
+    }
+
     buildShell();
     refreshTheme();
     lv_timer_create(statusBarTimerCb, 1000, nullptr);
@@ -199,7 +204,7 @@ void UiManager::buildShell()
     lv_obj_set_style_border_color(s_status_bar, lv_color_hex(COL_BORDER), LV_PART_MAIN);
     lv_obj_set_style_border_width(s_status_bar, 1, LV_PART_MAIN);
     lv_obj_set_style_radius(s_status_bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_hor(s_status_bar, 32, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(s_status_bar, 34, LV_PART_MAIN);
     lv_obj_set_style_pad_ver(s_status_bar, 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_status_bar, LV_OBJ_FLAG_SCROLLABLE);
 

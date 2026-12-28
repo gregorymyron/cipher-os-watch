@@ -17,10 +17,11 @@ lv_obj_t *s_theme_lbl = nullptr;
 
 const char *wfName(int idx)
 {
-    switch (idx % 4) {
+    switch (idx % 5) {
         case 1: return "ANALOG CHRONO";
         case 2: return "MATRIX RAIN";
         case 3: return "MOON ORRERY";
+        case 4: return "GHOSTGOTCHI";
         default: return "CYBER HUD";
     }
 }
@@ -47,7 +48,7 @@ void onCycleFace(lv_event_t *)
 {
     BoardHal::instance().haptic(HapticPattern::Click);
     auto cfg = ConfigStore::instance().get();
-    cfg.watchface_idx = (cfg.watchface_idx + 1) % 4;
+    cfg.watchface_idx = (cfg.watchface_idx + 1) % 5;
     ConfigStore::instance().update(cfg);
     if (s_face_lbl) {
         lv_label_set_text_fmt(s_face_lbl, "WATCHFACE: %s", wfName(cfg.watchface_idx));

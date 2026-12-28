@@ -113,6 +113,7 @@ std::atomic<float> s_mic_level{0.0f};
 
 SpectrumSnapshot s_spec = {};
 std::string s_rec_path;
+std::string s_last_err;
 
 int16_t *s_voice_buf = nullptr;
 std::atomic<size_t> s_voice_samples{0};
@@ -237,7 +238,10 @@ esp_err_t AudioEngine::startSpectrum()
     stopExistingWorker();
     s_mode.store(CaptureMode::Spectrum);
     TaskHandle_t h = nullptr;
-    xTaskCreatePinnedToCore(captureTaskEntry, "aud_spec", 6144, this, 4, &h, 1);
+    if (xTaskCreatePinnedToCore(captureTaskEntry, "aud_spec", 6144, this, 3, &h, 1) != pdPASS) {
+        s_mode.store(CaptureMode::None);
+        return ESP_ERR_NO_MEM;
+    }
     s_worker.store(h);
     return ESP_OK;
 }
@@ -268,7 +272,12 @@ esp_err_t AudioEngine::startRecordingToFile(const std::string &path)
     s_rec_ms.store(0);
     s_mode.store(CaptureMode::FileRec);
     TaskHandle_t h = nullptr;
-    xTaskCreatePinnedToCore(captureTaskEntry, "aud_rec", 6144, this, 4, &h, 1);
+    // Internal-DRAM stack required because WAV recording may write to SPIFFS flash
+    if (xTaskCreatePinnedToCoreWithCaps(captureTaskEntry, "aud_rec", 5120, this, 3, &h, 1,
+                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
+        s_mode.store(CaptureMode::None);
+        return ESP_ERR_NO_MEM;
+    }
     s_worker.store(h);
     return ESP_OK;
 }
@@ -287,18 +296,38 @@ float AudioEngine::getLiveMicLevel() const { return s_mic_level.load(); }
 
 esp_err_t AudioEngine::startVoiceCapture()
 {
-    if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
+    if (!s_ready.load()) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_last_err = "Audio codec not initialized";
+        xSemaphoreGive(s_mux);
+        return ESP_ERR_INVALID_STATE;
+    }
     stopExistingWorker();
     if (!s_voice_buf) {
         s_voice_buf = static_cast<int16_t *>(heap_caps_malloc(
             MAX_VOICE_SAMPLES * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     }
-    if (!s_voice_buf) return ESP_ERR_NO_MEM;
+    if (!s_voice_buf) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_last_err = "PSRAM voice buffer alloc failed";
+        xSemaphoreGive(s_mux);
+        return ESP_ERR_NO_MEM;
+    }
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_last_err.clear();
+    xSemaphoreGive(s_mux);
     s_voice_samples.store(0);
     s_rec_ms.store(0);
+    s_mic_level.store(0.0f);
     s_mode.store(CaptureMode::VoiceBuf);
     TaskHandle_t h = nullptr;
-    xTaskCreatePinnedToCore(captureTaskEntry, "aud_voice", 6144, this, 4, &h, 1);
+    if (xTaskCreatePinnedToCore(captureTaskEntry, "aud_voice", 6144, this, 3, &h, 1) != pdPASS) {
+        s_mode.store(CaptureMode::None);
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_last_err = "Voice capture task create failed";
+        xSemaphoreGive(s_mux);
+        return ESP_ERR_NO_MEM;
+    }
     s_worker.store(h);
     return ESP_OK;
 }
@@ -322,6 +351,16 @@ std::vector<uint8_t> AudioEngine::stopVoiceCaptureAsWav()
 }
 
 bool AudioEngine::isVoiceCapturing() const { return s_mode.load() == CaptureMode::VoiceBuf; }
+uint32_t AudioEngine::getVoiceElapsedMs() const { return s_rec_ms.load(); }
+
+std::string AudioEngine::getLastError() const
+{
+    if (!s_mux) return {};
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    std::string copy = s_last_err;
+    xSemaphoreGive(s_mux);
+    return copy;
+}
 
 void AudioEngine::captureWorkerLoop()
 {
@@ -330,6 +369,10 @@ void AudioEngine::captureWorkerLoop()
     esp_err_t err = openDuplex(VOICE_RATE);
     if (err != ESP_OK) {
         xSemaphoreGive(s_codec_mux);
+        ESP_LOGE(TAG, "openDuplex failed: %s", esp_err_to_name(err));
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_last_err = std::string("Mic open failed (") + esp_err_to_name(err) + ")";
+        xSemaphoreGive(s_mux);
         s_mode.store(CaptureMode::None);
         s_worker.store(nullptr);
         vTaskDelete(nullptr);
@@ -337,12 +380,39 @@ void AudioEngine::captureWorkerLoop()
     }
 
     auto *raw = static_cast<int16_t *>(heap_caps_malloc(FFT_N * TDM_CH * sizeof(int16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    float *re = static_cast<float *>(heap_caps_malloc(FFT_N * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    float *im = static_cast<float *>(heap_caps_malloc(FFT_N * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    float *win = static_cast<float *>(heap_caps_malloc(FFT_N * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (!raw) {
+        raw = static_cast<int16_t *>(heap_caps_malloc(FFT_N * TDM_CH * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
 
-    for (int i = 0; i < FFT_N; ++i) {
-        win[i] = 0.5f * (1.0f - std::cos(2.0f * 3.14159265f * i / (FFT_N - 1)));
+    float *re = nullptr;
+    float *im = nullptr;
+    float *win = nullptr;
+    if (mode == CaptureMode::Spectrum) {
+        re  = static_cast<float *>(heap_caps_malloc(FFT_N * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        im  = static_cast<float *>(heap_caps_malloc(FFT_N * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        win = static_cast<float *>(heap_caps_malloc(FFT_N * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (win) {
+            for (int i = 0; i < FFT_N; ++i) {
+                win[i] = 0.5f * (1.0f - std::cos(2.0f * 3.14159265f * i / (FFT_N - 1)));
+            }
+        }
+    }
+
+    if (!raw || (mode == CaptureMode::Spectrum && (!re || !im || !win))) {
+        ESP_LOGE(TAG, "Capture buffer alloc failed");
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_last_err = "Mic buffer alloc failed";
+        xSemaphoreGive(s_mux);
+        if (raw) free(raw);
+        if (re) free(re);
+        if (im) free(im);
+        if (win) free(win);
+        closeDuplex();
+        xSemaphoreGive(s_codec_mux);
+        s_mode.store(CaptureMode::None);
+        s_worker.store(nullptr);
+        vTaskDelete(nullptr);
+        return;
     }
 
     FILE *wav_f = nullptr;
@@ -358,7 +428,7 @@ void AudioEngine::captureWorkerLoop()
     int64_t t_start = esp_timer_get_time();
     uint32_t decimate_acc = 0; // 24kHz -> 16kHz (keep 2 of every 3 samples)
 
-    while (!s_stop_req.load() && raw && re && im && win) {
+    while (!s_stop_req.load()) {
         if (esp_codec_dev_read(s_rec_dev, raw, FFT_N * TDM_CH * sizeof(int16_t)) != ESP_CODEC_DEV_OK) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
@@ -372,8 +442,10 @@ void AudioEngine::captureWorkerLoop()
             mono_frame[i] = static_cast<int16_t>(m);
             float f = static_cast<float>(m) / 32768.0f;
             rms_sum += f * f;
-            re[i] = f * win[i];
-            im[i] = 0.0f;
+            if (mode == CaptureMode::Spectrum) {
+                re[i] = f * win[i];
+                im[i] = 0.0f;
+            }
         }
 
         float rms = static_cast<float>(std::sqrt(rms_sum / FFT_N));

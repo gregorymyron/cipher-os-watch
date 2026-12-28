@@ -17,6 +17,8 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "lwip/inet.h"
+#include "lwip/sockets.h"
 
 #include "hal/board_hal.hpp"
 #include "services/ble_radar.hpp"
@@ -39,15 +41,28 @@ struct QueuedEvent {
     char summary[180];
 };
 
+struct QueuedAiLog {
+    char role[16];
+    char content[320];
+};
+
 SemaphoreHandle_t s_mux = nullptr;
 QueueHandle_t s_ev_q = nullptr;
+QueueHandle_t s_ai_q = nullptr;
 TaskHandle_t s_task = nullptr;
 
 std::vector<IntelEvent> s_recent;
 WeatherInfo s_weather = {};
+CryptoTicker s_crypto = {};
+SpeedTestResult s_speed = {};
 SyncStats s_stats = {};
+std::string s_smart_status = "READY";
 std::atomic<bool> s_weather_req{false};
+std::atomic<bool> s_crypto_req{false};
+std::atomic<int> s_smart_req{0};
+std::atomic<bool> s_speed_req{false};
 std::atomic<int64_t> s_last_weather_us{0};
+std::atomic<int64_t> s_last_crypto_us{0};
 std::atomic<int64_t> s_last_deauth_log_us{0};
 
 const char *wmoToText(int code)
@@ -142,17 +157,18 @@ esp_err_t DataSync::init()
 {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     if (!s_ev_q) s_ev_q = xQueueCreate(16, sizeof(QueuedEvent));
+    if (!s_ai_q) s_ai_q = xQueueCreate(8, sizeof(QueuedAiLog));
     if (!s_task) {
         // Explicit internal DRAM stack so SPIFFS writes & HTTP never trip PSRAM cache assert
         BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
-            workerEntry, "data_sync", 6144, this, 3, &s_task, 0,
+            workerEntry, "data_sync", 7168, this, 3, &s_task, 0,
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (ok != pdPASS) {
             ESP_LOGE(TAG, "Failed to start data_sync task!");
             return ESP_ERR_NO_MEM;
         }
     }
-    ESP_LOGI(TAG, "DataSync intel + weather pipeline ready");
+    ESP_LOGI(TAG, "DataSync intel + weather + crypto + ops pipeline ready");
     return ESP_OK;
 }
 
@@ -208,14 +224,123 @@ void DataSync::recordSystemEvent(const std::string &title, const std::string &su
     xQueueSend(s_ev_q, &q, 0);
 }
 
+void DataSync::logAiTurn(const std::string &role, const std::string &content)
+{
+    if (!s_ai_q) return;
+    QueuedAiLog q = {};
+    strlcpy(q.role, role.c_str(), sizeof(q.role));
+    strlcpy(q.content, content.c_str(), sizeof(q.content));
+    xQueueSend(s_ai_q, &q, 0);
+}
+
 void DataSync::notifyWifiConnected()
 {
     s_weather_req.store(true);
+    s_crypto_req.store(true);
 }
 
 void DataSync::requestWeatherRefresh()
 {
     s_weather_req.store(true);
+}
+
+void DataSync::requestCryptoRefresh()
+{
+    s_crypto_req.store(true);
+}
+
+bool DataSync::sendWakeOnLan(const std::string &mac_str, std::string &out_msg)
+{
+    if (!WifiRecon::instance().getStatus().sta_connected) {
+        out_msg = "Connect Wi-Fi first";
+        return false;
+    }
+    unsigned int b[6] = {};
+    if (std::sscanf(mac_str.c_str(), "%x:%x:%x:%x:%x:%x",
+                    &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6 &&
+        std::sscanf(mac_str.c_str(), "%x-%x-%x-%x-%x-%x",
+                    &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+        out_msg = "Invalid MAC (use AA:BB:CC:DD:EE:FF)";
+        return false;
+    }
+
+    uint8_t pkt[102];
+    std::memset(pkt, 0xFF, 6);
+    for (int i = 0; i < 16; ++i) {
+        for (int j = 0; j < 6; ++j) {
+            pkt[6 + i * 6 + j] = static_cast<uint8_t>(b[j] & 0xFF);
+        }
+    }
+
+    int sock = lwip_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock < 0) {
+        out_msg = "UDP socket failed";
+        return false;
+    }
+    int broadcast = 1;
+    lwip_setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &broadcast, sizeof(broadcast));
+
+    struct sockaddr_in dst = {};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(9);
+    dst.sin_addr.s_addr = inet_addr("255.255.255.255");
+
+    // Send 3 packets for reliability on Wi-Fi
+    int sent = 0;
+    for (int r = 0; r < 3; ++r) {
+        if (lwip_sendto(sock, pkt, sizeof(pkt), 0, reinterpret_cast<struct sockaddr *>(&dst), sizeof(dst)) == sizeof(pkt)) {
+            sent++;
+        }
+    }
+    lwip_close(sock);
+
+    if (sent > 0) {
+        out_msg = "WoL Magic Packet sent to " + mac_str;
+        recordSystemEvent("Wake-on-LAN", out_msg);
+        return true;
+    }
+    out_msg = "UDP broadcast failed";
+    return false;
+}
+
+void DataSync::triggerSmartActionAsync(int idx)
+{
+    if (idx < 1 || idx > 2) return;
+    if (s_mux) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_smart_status = "TRIGGERING...";
+        xSemaphoreGive(s_mux);
+    }
+    s_smart_req.store(idx);
+}
+
+std::string DataSync::getLastSmartStatus() const
+{
+    if (!s_mux) return "READY";
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    std::string copy = s_smart_status;
+    xSemaphoreGive(s_mux);
+    return copy;
+}
+
+void DataSync::startSpeedTestAsync()
+{
+    if (s_speed_req.exchange(true)) return;
+    if (s_mux) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_speed.running = true;
+        strlcpy(s_speed.status, "MEASURING PING + SPEED...", sizeof(s_speed.status));
+        xSemaphoreGive(s_mux);
+    }
+}
+
+SpeedTestResult DataSync::getSpeedTest() const
+{
+    if (!s_mux) return {};
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    SpeedTestResult copy = s_speed;
+    xSemaphoreGive(s_mux);
+    return copy;
 }
 
 void DataSync::appendLogFile(const IntelEvent &ev)
@@ -432,11 +557,229 @@ void DataSync::fetchWeatherNow()
     cJSON_Delete(w);
 }
 
+void DataSync::appendAiLogFile(const std::string &role, const std::string &content)
+{
+    auto st = BoardHal::instance().getStorage();
+    if (!st.sd_mounted && !st.spiffs_mounted) return;
+    std::string path = BoardHal::instance().getDataRoot() + "/ai_history.jsonl";
+    size_t max_bytes = st.sd_mounted ? MAX_SD_LOG_BYTES : MAX_SPIFFS_LOG_BYTES;
+
+    struct stat fst = {};
+    if (stat(path.c_str(), &fst) == 0 && static_cast<size_t>(fst.st_size) > max_bytes) {
+        std::string bak = path + ".old";
+        std::remove(bak.c_str());
+        std::rename(path.c_str(), bak.c_str());
+    }
+
+    cJSON *obj = cJSON_CreateObject();
+    cJSON_AddNumberToObject(obj, "ts", static_cast<double>(time(nullptr)));
+    cJSON_AddStringToObject(obj, "role", role.c_str());
+    cJSON_AddStringToObject(obj, "content", content.c_str());
+    char *line = cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+    if (line) {
+        FILE *f = std::fopen(path.c_str(), "ab");
+        if (f) {
+            std::fputs(line, f);
+            std::fputc('\n', f);
+            std::fclose(f);
+        }
+        cJSON_free(line);
+    }
+}
+
+void DataSync::fetchCryptoNow()
+{
+    if (!WifiRecon::instance().getStatus().sta_connected) return;
+    std::string body;
+    const std::string url =
+        "https://api.coingecko.com/api/v3/simple/price"
+        "?ids=bitcoin,ethereum,solana&vs_currencies=usd&include_24hr_change=true";
+    if (!httpGetSimple(url, body, 7000)) {
+        ESP_LOGW(TAG, "Crypto ticker fetch failed");
+        return;
+    }
+
+    cJSON *root = cJSON_Parse(body.c_str());
+    if (!root) return;
+
+    auto readCoin = [&](const char *id, double &usd, double &chg) -> bool {
+        cJSON *c = cJSON_GetObjectItemCaseSensitive(root, id);
+        if (!cJSON_IsObject(c)) return false;
+        cJSON *u = cJSON_GetObjectItemCaseSensitive(c, "usd");
+        cJSON *p = cJSON_GetObjectItemCaseSensitive(c, "usd_24h_change");
+        if (!cJSON_IsNumber(u)) return false;
+        usd = u->valuedouble;
+        chg = cJSON_IsNumber(p) ? p->valuedouble : 0.0;
+        return true;
+    };
+
+    CryptoTicker t = {};
+    bool ok_btc = readCoin("bitcoin", t.btc_usd, t.btc_chg);
+    readCoin("ethereum", t.eth_usd, t.eth_chg);
+    readCoin("solana", t.sol_usd, t.sol_chg);
+    cJSON_Delete(root);
+
+    if (ok_btc) {
+        t.valid = true;
+        t.updated_ts = static_cast<uint32_t>(time(nullptr));
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_crypto = t;
+        xSemaphoreGive(s_mux);
+        s_last_crypto_us.store(esp_timer_get_time());
+        ESP_LOGI(TAG, "Crypto updated: BTC=$%.0f ETH=$%.0f SOL=$%.2f", t.btc_usd, t.eth_usd, t.sol_usd);
+    }
+}
+
+void DataSync::runSmartActionNow(int idx)
+{
+    if (!WifiRecon::instance().getStatus().sta_connected) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_smart_status = "Connect Wi-Fi first";
+        xSemaphoreGive(s_mux);
+        return;
+    }
+    auto cfg = ConfigStore::instance().get();
+    std::string name  = (idx == 1) ? cfg.smart1_name  : cfg.smart2_name;
+    std::string url   = (idx == 1) ? cfg.smart1_url   : cfg.smart2_url;
+    std::string token = (idx == 1) ? cfg.smart1_token : cfg.smart2_token;
+    std::string body  = (idx == 1) ? cfg.smart1_body  : cfg.smart2_body;
+
+    if (url.empty()) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_smart_status = "Set URL in Web/BLE Deck";
+        xSemaphoreGive(s_mux);
+        return;
+    }
+
+    HttpBuf hb;
+    hb.max_bytes = 512;
+    esp_http_client_config_t hcfg = {};
+    hcfg.url = url.c_str();
+    hcfg.method = body.empty() ? HTTP_METHOD_GET : HTTP_METHOD_POST;
+    hcfg.timeout_ms = 6000;
+    hcfg.event_handler = httpEventCb;
+    hcfg.user_data = &hb;
+    if (url.rfind("https://", 0) == 0) {
+        hcfg.crt_bundle_attach = esp_crt_bundle_attach;
+    }
+
+    esp_http_client_handle_t cli = esp_http_client_init(&hcfg);
+    int code = 0;
+    esp_err_t err = ESP_FAIL;
+    if (cli) {
+        if (!token.empty()) {
+            std::string auth = "Bearer " + token;
+            esp_http_client_set_header(cli, "Authorization", auth.c_str());
+        }
+        if (!body.empty()) {
+            esp_http_client_set_header(cli, "Content-Type", "application/json");
+            esp_http_client_set_post_field(cli, body.c_str(), static_cast<int>(body.size()));
+        }
+        err = esp_http_client_perform(cli);
+        code = esp_http_client_get_status_code(cli);
+        esp_http_client_cleanup(cli);
+    }
+
+    char msg[72];
+    if (err == ESP_OK && code >= 200 && code < 300) {
+        std::snprintf(msg, sizeof(msg), "%s: OK (HTTP %d)", name.c_str(), code);
+        BoardHal::instance().haptic(HapticPattern::Success);
+    } else {
+        std::snprintf(msg, sizeof(msg), "%s: ERR %d", name.c_str(), code);
+        BoardHal::instance().haptic(HapticPattern::Error);
+    }
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_smart_status = msg;
+    xSemaphoreGive(s_mux);
+}
+
+void DataSync::runSpeedTestNow()
+{
+    SpeedTestResult res = {};
+    res.running = false;
+    if (!WifiRecon::instance().getStatus().sta_connected) {
+        strlcpy(res.status, "CONNECT WI-FI FIRST", sizeof(res.status));
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        s_speed = res;
+        xSemaphoreGive(s_mux);
+        return;
+    }
+
+    // 1. TCP handshake ping to 1.1.1.1:443 (average of 3 attempts)
+    int ok_pings = 0;
+    int64_t sum_ms = 0;
+    for (int i = 0; i < 3; ++i) {
+        int sock = lwip_socket(AF_INET, SOCK_STREAM, 0);
+        if (sock < 0) continue;
+        struct timeval tv = {.tv_sec = 2, .tv_usec = 0};
+        lwip_setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        lwip_setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        struct sockaddr_in dst = {};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(443);
+        dst.sin_addr.s_addr = inet_addr("1.1.1.1");
+        int64_t t0 = esp_timer_get_time();
+        if (lwip_connect(sock, reinterpret_cast<struct sockaddr *>(&dst), sizeof(dst)) == 0) {
+            sum_ms += (esp_timer_get_time() - t0) / 1000LL;
+            ok_pings++;
+        }
+        lwip_close(sock);
+    }
+    res.ping_ms = (ok_pings > 0) ? static_cast<int>(sum_ms / ok_pings) : -1;
+
+    // 2. Download throughput sample (256 KB stream from Cloudflare speed endpoint)
+    esp_http_client_config_t hcfg = {};
+    hcfg.url = "http://speed.cloudflare.com/__down?bytes=262144";
+    hcfg.method = HTTP_METHOD_GET;
+    hcfg.timeout_ms = 8000;
+    esp_http_client_handle_t cli = esp_http_client_init(&hcfg);
+    size_t total_rx = 0;
+    int64_t dt_us = 0;
+    if (cli) {
+        if (esp_http_client_open(cli, 0) == ESP_OK) {
+            esp_http_client_fetch_headers(cli);
+            char chunk[1024];
+            int64_t t0 = esp_timer_get_time();
+            int rd = 0;
+            while ((rd = esp_http_client_read(cli, chunk, sizeof(chunk))) > 0) {
+                total_rx += static_cast<size_t>(rd);
+            }
+            dt_us = esp_timer_get_time() - t0;
+            esp_http_client_close(cli);
+        }
+        esp_http_client_cleanup(cli);
+    }
+
+    if (total_rx > 8192 && dt_us > 10000) {
+        double secs = static_cast<double>(dt_us) / 1000000.0;
+        res.down_mbps = static_cast<float>((static_cast<double>(total_rx) * 8.0) / (secs * 1000000.0));
+        res.valid = true;
+        std::snprintf(res.status, sizeof(res.status), "PING %dms | DOWN %.2f Mbps", res.ping_ms, res.down_mbps);
+    } else if (res.ping_ms >= 0) {
+        res.valid = true;
+        std::snprintf(res.status, sizeof(res.status), "PING %dms | DOWN N/A", res.ping_ms);
+    } else {
+        strlcpy(res.status, "NO INTERNET UPLINK", sizeof(res.status));
+    }
+
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_speed = res;
+    xSemaphoreGive(s_mux);
+    BoardHal::instance().haptic(res.valid ? HapticPattern::Success : HapticPattern::Error);
+}
+
 void DataSync::workerLoop()
 {
     QueuedEvent q = {};
+    QueuedAiLog aq = {};
     while (true) {
-        if (xQueueReceive(s_ev_q, &q, pdMS_TO_TICKS(1500)) == pdTRUE) {
+        // Drain any safe AI chat SPIFFS log writes first
+        while (s_ai_q && xQueueReceive(s_ai_q, &aq, 0) == pdTRUE) {
+            appendAiLogFile(aq.role, aq.content);
+        }
+
+        if (xQueueReceive(s_ev_q, &q, pdMS_TO_TICKS(500)) == pdTRUE) {
             IntelEvent ev;
             ev.ts = q.ts;
             ev.type = q.type;
@@ -476,11 +819,27 @@ void DataSync::workerLoop()
             xSemaphoreGive(s_mux);
         }
 
-        // Check periodic or requested weather refresh (every 30 min once online)
+        // Smart Home / Webhook Trigger
+        int smart_idx = s_smart_req.exchange(0);
+        if (smart_idx > 0) {
+            runSmartActionNow(smart_idx);
+        }
+
+        // On-demand Wi-Fi Latency & Speedtest
+        if (s_speed_req.exchange(false)) {
+            runSpeedTestNow();
+        }
+
+        // Check periodic or requested weather & crypto refresh once online
         int64_t now_us = esp_timer_get_time();
-        bool due = (s_last_weather_us.load() > 0 && (now_us - s_last_weather_us.load()) > 1800LL * 1000000LL);
-        if ((s_weather_req.exchange(false) || due) && WifiRecon::instance().getStatus().sta_connected) {
+        bool sta = WifiRecon::instance().getStatus().sta_connected;
+        bool w_due = (s_last_weather_us.load() > 0 && (now_us - s_last_weather_us.load()) > 1800LL * 1000000LL);
+        if ((s_weather_req.exchange(false) || w_due) && sta) {
             fetchWeatherNow();
+        }
+        bool c_due = (s_last_crypto_us.load() > 0 && (now_us - s_last_crypto_us.load()) > 300LL * 1000000LL);
+        if ((s_crypto_req.exchange(false) || c_due) && sta) {
+            fetchCryptoNow();
         }
     }
 }
@@ -490,6 +849,15 @@ WeatherInfo DataSync::getWeather() const
     if (!s_mux) return {};
     xSemaphoreTake(s_mux, portMAX_DELAY);
     WeatherInfo copy = s_weather;
+    xSemaphoreGive(s_mux);
+    return copy;
+}
+
+CryptoTicker DataSync::getCrypto() const
+{
+    if (!s_mux) return {};
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    CryptoTicker copy = s_crypto;
     xSemaphoreGive(s_mux);
     return copy;
 }
@@ -548,6 +916,7 @@ std::string DataSync::buildIntelJson() const
 {
     auto st = getStats();
     auto w = getWeather();
+    auto c = getCrypto();
     auto evs = getRecentEvents();
     auto aps = WifiRecon::instance().getScanResults();
     auto ble = BleRadar::instance().getDevices();
@@ -568,6 +937,16 @@ std::string DataSync::buildIntelJson() const
     cJSON_AddStringToObject(wj, "condition", w.condition);
     cJSON_AddStringToObject(wj, "city", w.city);
     cJSON_AddItemToObject(root, "weather", wj);
+
+    cJSON *cj = cJSON_CreateObject();
+    cJSON_AddBoolToObject(cj, "valid", c.valid);
+    cJSON_AddNumberToObject(cj, "btc_usd", c.btc_usd);
+    cJSON_AddNumberToObject(cj, "btc_chg", c.btc_chg);
+    cJSON_AddNumberToObject(cj, "eth_usd", c.eth_usd);
+    cJSON_AddNumberToObject(cj, "eth_chg", c.eth_chg);
+    cJSON_AddNumberToObject(cj, "sol_usd", c.sol_usd);
+    cJSON_AddNumberToObject(cj, "sol_chg", c.sol_chg);
+    cJSON_AddItemToObject(root, "crypto", cj);
 
     cJSON *ej = cJSON_CreateArray();
     for (const auto &e : evs) {
@@ -615,20 +994,26 @@ std::string DataSync::buildIntelJson() const
 std::string DataSync::getIntelSummaryForAi() const
 {
     auto w = getWeather();
+    auto c = getCrypto();
     auto st = getStats();
-    char buf[220];
+    char buf[260];
+    std::string out;
     if (w.valid) {
-        std::snprintf(buf, sizeof(buf),
-                      "Weather=%s %.0fF/%.0fC %s Hum=%d%% | IntelLogged=%lu Uploaded=%lu",
-                      w.city, w.temp_f, w.temp_c, w.condition, w.humidity,
-                      static_cast<unsigned long>(st.total_logged),
-                      static_cast<unsigned long>(st.total_uploaded));
-    } else {
-        std::snprintf(buf, sizeof(buf), "IntelLogged=%lu Uploaded=%lu",
-                      static_cast<unsigned long>(st.total_logged),
-                      static_cast<unsigned long>(st.total_uploaded));
+        std::snprintf(buf, sizeof(buf), "Weather=%s %.0fF %s", w.city, w.temp_f, w.condition);
+        out += buf;
     }
-    return buf;
+    if (c.valid) {
+        if (!out.empty()) out += " | ";
+        std::snprintf(buf, sizeof(buf), "BTC=$%.0f(%.1f%%) ETH=$%.0f SOL=$%.1f",
+                      c.btc_usd, c.btc_chg, c.eth_usd, c.sol_usd);
+        out += buf;
+    }
+    if (!out.empty()) out += " | ";
+    std::snprintf(buf, sizeof(buf), "Intel=%lu/%lu",
+                  static_cast<unsigned long>(st.total_uploaded),
+                  static_cast<unsigned long>(st.total_logged));
+    out += buf;
+    return out;
 }
 
 } // namespace cipher

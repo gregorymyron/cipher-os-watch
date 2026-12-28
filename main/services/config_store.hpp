@@ -63,14 +63,30 @@ struct OsConfig {
     bool shake_to_ai = false;
     bool deauth_ids_alert = true;
     int speaker_volume = 80;
-    int watchface_idx = 0;   // 0=CyberHUD, 1=Analog, 2=MatrixRain, 3=MoonOrrery
+    int watchface_idx = 0;   // 0=CyberHUD, 1=Analog, 2=MatrixRain, 3=MoonOrrery, 4=Ghostgotchi
     int theme_idx = 0;       // 0=Cyan, 1=Emerald, 2=Crimson, 3=Ultraviolet
     bool weather_fahrenheit = true;
 
-    // Persistent IMU Level Calibration Offsets & Arcade High Score
+    // Persistent IMU Level Calibration, Arcade High Scores & Ghostgotchi Pet
     float imu_pitch_offset = 0.0f;
     float imu_roll_offset = 0.0f;
     int arcade_high_score = 0;
+    int reflex_best_ms = 0;
+    int simon_best_lvl = 0;
+    int pet_xp = 0;
+    int pet_pets = 0;
+
+    // Wake-on-LAN + Smart Home / Webhook Quick Triggers
+    std::string wol_name = "Home PC";
+    std::string wol_mac;
+    std::string smart1_name = "Lights Toggle";
+    std::string smart1_url;
+    std::string smart1_token;
+    std::string smart1_body;
+    std::string smart2_name = "Scene 2";
+    std::string smart2_url;
+    std::string smart2_token;
+    std::string smart2_body;
 
     std::vector<TotpAccount> totp_accounts;
     std::vector<BleMacro> ble_macros;
