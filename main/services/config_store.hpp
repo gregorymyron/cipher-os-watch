@@ -20,6 +20,8 @@ struct BleMacro {
 };
 
 struct OsConfig {
+    int cfg_ver = 231;
+
     // Wi-Fi
     std::string wifi_ssid;
     std::string wifi_pass;

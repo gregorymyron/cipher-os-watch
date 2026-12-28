@@ -74,6 +74,7 @@ std::atomic<int> s_sleep_timeout_sec{60};
 std::atomic<bool> s_wrist_wake{true};
 std::atomic<bool> s_double_shake_en{false};
 std::atomic<int64_t> s_last_activity_us{0};
+std::atomic<int64_t> s_haptic_quiet_until_us{0};
 float s_imu_pitch_off = 0.0f;
 float s_imu_roll_off  = 0.0f;
 float s_imu_raw_pitch = 0.0f;
@@ -585,6 +586,8 @@ void BoardHal::hapticTaskLoop()
     HapticCmd cmd = {};
     while (true) {
         if (xQueueReceive(s_haptic_q, &cmd, portMAX_DELAY) == pdTRUE) {
+            // Suppress IMU shake/step detection while motor vibrates + 450ms settle window
+            s_haptic_quiet_until_us.store(esp_timer_get_time() + 1000000LL);
             if (!cmd.is_morse) {
                 for (int i = 0; i < cmd.repeat; ++i) {
                     gpio_set_level(PIN_MOTOR, 1);
@@ -614,6 +617,7 @@ void BoardHal::hapticTaskLoop()
                 }
             }
             gpio_set_level(PIN_MOTOR, 0);
+            s_haptic_quiet_until_us.store(esp_timer_get_time() + 450000LL);
         }
     }
 }
@@ -706,16 +710,17 @@ void BoardHal::pollImu(int64_t now_us)
     float pitch = std::atan2(raw.accelX, std::sqrt(raw.accelY * raw.accelY + raw.accelZ * raw.accelZ)) * 57.29578f;
     float roll  = std::atan2(raw.accelY, raw.accelZ) * 57.29578f;
 
+    bool haptic_quiet = (now_us < s_haptic_quiet_until_us.load());
     bool step_detected = false;
-    if (prev_mag <= 1.22f && mag > 1.22f && (now_us - last_step_us) > 320000) {
+    if (!haptic_quiet && prev_mag <= 1.25f && mag > 1.25f && (now_us - last_step_us) > 340000) {
         last_step_us = now_us;
         step_detected = true;
     }
     prev_mag = mag;
 
-    // Optional double-shake gesture (disabled by default to avoid accidental triggers)
-    if (s_double_shake_en.load() && mag > 2.9f && (now_us - last_shake_us) > 180000) {
-        if ((now_us - last_shake_us) < 650000) {
+    // Optional double-shake gesture (disabled by default; suppressed during haptic buzz)
+    if (!haptic_quiet && s_double_shake_en.load() && mag > 3.8f && (now_us - last_shake_us) > 180000) {
+        if ((now_us - last_shake_us) < 600000) {
             shake_count++;
             if (shake_count >= 2) {
                 shake_count = 0;
@@ -774,7 +779,7 @@ void BoardHal::pollButtons(int64_t now_us)
         boot_press_us = now_us;
         notifyUserActivity();
     } else if (boot_now && boot_down && !boot_long_fired) {
-        if ((now_us - boot_press_us) >= 850000) {
+        if ((now_us - boot_press_us) >= 1200000) {
             boot_long_fired = true;
             haptic(HapticPattern::DoubleClick);
             emitEvent(ButtonEvent::BootLong);

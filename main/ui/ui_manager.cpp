@@ -138,8 +138,10 @@ void asyncButtonDispatch(void *arg)
             }
             break;
         case ButtonEvent::BootLong:
-            ui.openApp(AppId::AiGhost);
-            ui.showToast("GHOST AI READY", COL_PURPLE);
+            if (ui.currentApp() != AppId::AiGhost) {
+                ui.openApp(AppId::AiGhost);
+                ui.showToast("GHOST AI READY", COL_PURPLE);
+            }
             break;
         case ButtonEvent::PwrShort:
             hal.setScreenSleep(!hal.isScreenAsleep());
@@ -148,8 +150,10 @@ void asyncButtonDispatch(void *arg)
             ui.toggleFlashlightOverlay();
             break;
         case ButtonEvent::DoubleShake:
-            ui.openApp(AppId::AiGhost);
-            ui.showToast("GHOST AI", COL_PURPLE);
+            if (ui.currentApp() != AppId::AiGhost) {
+                ui.openApp(AppId::AiGhost);
+                ui.showToast("GHOST AI", COL_PURPLE);
+            }
             break;
         case ButtonEvent::WristWake:
             break;

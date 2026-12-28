@@ -116,6 +116,9 @@ esp_err_t ConfigStore::load()
         if (nvs_get_str(h, NVS_KEY_JSON, nullptr, &required) == ESP_OK && required > 2) {
             std::string buf(required, '\0');
             if (nvs_get_str(h, NVS_KEY_JSON, buf.data(), &required) == ESP_OK) {
+                xSemaphoreTake(s_mux, portMAX_DELAY);
+                s_cfg.cfg_ver = 0;
+                xSemaphoreGive(s_mux);
                 loaded_nvs = applyJson(buf);
             }
         }
@@ -141,16 +144,29 @@ esp_err_t ConfigStore::load()
         }
     }
 
-    // Auto-migrate legacy default (OpenAI URL with no API key -> instant zero-key Pollinations)
+    // Auto-migrate legacy defaults:
+    // 1. Keyless OpenAI URL -> zero-key Pollinations
+    // 2. Legacy v1.0 NVS shake_to_ai=true -> OFF (prevents phantom jumps into GHOST AI)
     {
+        bool migrated = false;
         xSemaphoreTake(s_mux, portMAX_DELAY);
         if (s_cfg.llm_api_key.empty() &&
             s_cfg.llm_url.find("api.openai.com") != std::string::npos) {
             s_cfg.llm_url = "https://text.pollinations.ai/openai";
             s_cfg.llm_model = "openai";
+            migrated = true;
             ESP_LOGI(TAG, "Migrated keyless OpenAI default -> zero-key Pollinations AI");
         }
+        if (s_cfg.cfg_ver < 231) {
+            s_cfg.shake_to_ai = false;
+            s_cfg.cfg_ver = 231;
+            migrated = true;
+            ESP_LOGI(TAG, "Migrated legacy config -> disabled phantom shake_to_ai");
+        }
         xSemaphoreGive(s_mux);
+        if (migrated && loaded_nvs) {
+            save();
+        }
     }
 
     applyRuntimeSettings();
@@ -244,6 +260,7 @@ std::string ConfigStore::toJson(bool mask_secrets) const
 {
     OsConfig c = get();
     cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "cfg_ver", c.cfg_ver);
     cJSON_AddStringToObject(root, "wifi_ssid", c.wifi_ssid.c_str());
     cJSON_AddStringToObject(root, "wifi_pass", (mask_secrets && !c.wifi_pass.empty()) ? "********" : c.wifi_pass.c_str());
     cJSON_AddStringToObject(root, "ap_ssid", c.ap_ssid.c_str());
@@ -334,6 +351,7 @@ bool ConfigStore::applyJson(const std::string &json_str)
     }
 
     xSemaphoreTake(s_mux, portMAX_DELAY);
+    readInt(root, "cfg_ver", s_cfg.cfg_ver);
     readStr(root, "wifi_ssid", s_cfg.wifi_ssid);
     readStr(root, "wifi_pass", s_cfg.wifi_pass);
     readStr(root, "ap_ssid", s_cfg.ap_ssid);

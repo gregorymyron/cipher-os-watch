@@ -46,7 +46,7 @@ void showSplash(lv_display_t *disp)
     lv_obj_t *brand = cipher::ui::makeLabel(s_splash, "CIPHER//OS", &lv_font_montserrat_36, cipher::ui::COL_CYAN);
     lv_obj_align(brand, LV_ALIGN_CENTER, 0, -90);
 
-    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK WATCH  v2.3",
+    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK WATCH  v2.3.1",
                                           &lv_font_montserrat_14, cipher::ui::COL_GREEN);
     lv_obj_align(sub, LV_ALIGN_CENTER, 0, -44);
 
