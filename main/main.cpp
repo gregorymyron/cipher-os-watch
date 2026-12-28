@@ -1,6 +1,7 @@
 #include <cstdio>
 
 #include "amoled_display.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 #include "freertos/FreeRTOS.h"
@@ -134,14 +135,19 @@ extern "C" void app_main(void)
         cipher::AudioEngine::instance().setVolume(cfg.speaker_volume);
     }
 
-    setSplashProgress("STARTING WI-FI RECON + AP...", 68);
+    ESP_LOGI(TAG, "Heap before radios: int=%u KB psram=%u KB",
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+
+    // Initialize BLE controller BEFORE Wi-Fi so BT gets a contiguous internal DRAM block
+    setSplashProgress("STARTING BLE RADAR + HID DECK...", 66);
+    cipher::BleRadar::instance().init();
+
+    setSplashProgress("STARTING WI-FI RECON + AP...", 78);
     cipher::WifiRecon::instance().init();
 
-    setSplashProgress("LAUNCHING WEB COMMAND DECK...", 78);
+    setSplashProgress("LAUNCHING WEB COMMAND DECK...", 86);
     cipher::WebPortal::instance().start();
-
-    setSplashProgress("STARTING BLE RADAR + HID DECK...", 86);
-    cipher::BleRadar::instance().init();
 
     setSplashProgress("INIT GHOST//AI + USB SHELL...", 94);
     cipher::AiAgent::instance().init();
@@ -150,6 +156,10 @@ extern "C" void app_main(void)
     setSplashProgress("LAUNCHING CYBERDECK UI...", 100);
     cipher::ui::UiManager::instance().init(disp);
     hideSplash();
+
+    ESP_LOGI(TAG, "Heap after boot: int=%u KB psram=%u KB",
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 
     cipher::BoardHal::instance().haptic(cipher::HapticPattern::Success);
     ESP_LOGI(TAG, "CIPHER//OS boot complete! Connect to AP 'CIPHER-WATCH' -> http://192.168.4.1");
