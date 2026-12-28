@@ -238,7 +238,8 @@ esp_err_t AudioEngine::startSpectrum()
     stopExistingWorker();
     s_mode.store(CaptureMode::Spectrum);
     TaskHandle_t h = nullptr;
-    if (xTaskCreatePinnedToCore(captureTaskEntry, "aud_spec", 6144, this, 3, &h, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCoreWithCaps(captureTaskEntry, "aud_spec", 6144, this, 3, &h, 1,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         s_mode.store(CaptureMode::None);
         return ESP_ERR_NO_MEM;
     }
@@ -321,7 +322,8 @@ esp_err_t AudioEngine::startVoiceCapture()
     s_mic_level.store(0.0f);
     s_mode.store(CaptureMode::VoiceBuf);
     TaskHandle_t h = nullptr;
-    if (xTaskCreatePinnedToCore(captureTaskEntry, "aud_voice", 6144, this, 3, &h, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCoreWithCaps(captureTaskEntry, "aud_voice", 6144, this, 3, &h, 1,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         s_mode.store(CaptureMode::None);
         xSemaphoreTake(s_mux, portMAX_DELAY);
         s_last_err = "Voice capture task create failed";
@@ -375,7 +377,7 @@ void AudioEngine::captureWorkerLoop()
         xSemaphoreGive(s_mux);
         s_mode.store(CaptureMode::None);
         s_worker.store(nullptr);
-        vTaskDelete(nullptr);
+        vTaskDeleteWithCaps(nullptr);
         return;
     }
 
@@ -411,7 +413,7 @@ void AudioEngine::captureWorkerLoop()
         xSemaphoreGive(s_codec_mux);
         s_mode.store(CaptureMode::None);
         s_worker.store(nullptr);
-        vTaskDelete(nullptr);
+        vTaskDeleteWithCaps(nullptr);
         return;
     }
 
@@ -519,7 +521,7 @@ void AudioEngine::captureWorkerLoop()
 
     s_mode.store(CaptureMode::None);
     s_worker.store(nullptr);
-    vTaskDelete(nullptr);
+    vTaskDeleteWithCaps(nullptr);
 }
 
 esp_err_t AudioEngine::playPcm16Mono(const int16_t *samples, size_t count, uint32_t sample_rate)

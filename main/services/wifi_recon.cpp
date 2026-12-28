@@ -387,7 +387,7 @@ void WifiRecon::applyConfigAsync()
                 vTaskDelay(pdMS_TO_TICKS(450));
                 s_apply_pending.store(false);
                 static_cast<WifiRecon *>(arg)->applyConfig();
-                vTaskDelete(nullptr);
+                vTaskDeleteWithCaps(nullptr);
             },
             "wifi_apply", 5120, this, 4, nullptr, 0,
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
@@ -664,7 +664,7 @@ void WifiRecon::snifferWriterLoop()
         std::fclose(pcap_file);
     }
     s_sniffer_task = nullptr;
-    vTaskDelete(nullptr);
+    vTaskDeleteWithCaps(nullptr);
 }
 
 SnifferStats WifiRecon::getSnifferStats() const

@@ -92,7 +92,7 @@ void refreshAiUi(lv_timer_t *)
     if (st.state == AiState::Idle && !ws.sta_connected) {
         col = COL_AMBER;
         header = "JOIN WI-FI FIRST";
-    } else if (st.state == AiState::Recording || capturing) {
+    } else if (st.state == AiState::Recording) {
         col = COL_RED;
         uint32_t ms = AudioEngine::instance().getVoiceElapsedMs();
         char hbuf[40];
@@ -112,7 +112,7 @@ void refreshAiUi(lv_timer_t *)
         lv_label_set_text(s_tts_lbl, cfg.tts_enabled ? "VOICE ON" : "VOICE OFF");
     }
 
-    if (st.state == AiState::Recording || capturing) {
+    if (st.state == AiState::Recording) {
         int lvl = static_cast<int>(AudioEngine::instance().getLiveMicLevel() * 100.0f);
         uint32_t ms = AudioEngine::instance().getVoiceElapsedMs();
         lv_bar_set_value(s_vu_bar, lvl, LV_ANIM_OFF);

@@ -84,7 +84,7 @@ void aiWorkerTask(void *arg)
             xSemaphoreGive(s_mux);
             delete job;
             s_busy.store(false);
-            vTaskDelete(nullptr);
+            vTaskDeleteWithCaps(nullptr);
             return;
         }
         // Check upfront if STT API key is missing so user gets clear feedback + recorded duration
@@ -105,7 +105,7 @@ void aiWorkerTask(void *arg)
             xSemaphoreGive(s_mux);
             delete job;
             s_busy.store(false);
-            vTaskDelete(nullptr);
+            vTaskDeleteWithCaps(nullptr);
             return;
         }
 
@@ -122,7 +122,7 @@ void aiWorkerTask(void *arg)
 
     delete job;
     s_busy.store(false);
-    vTaskDelete(nullptr);
+    vTaskDeleteWithCaps(nullptr);
 }
 
 } // namespace
@@ -542,8 +542,15 @@ std::string AiAgent::querySync(const std::string &prompt, std::string *err_out)
 esp_err_t AiAgent::sendTextAsync(const std::string &prompt)
 {
     if (prompt.empty() || s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
+    setState(AiState::Thinking, "GHOST THINKING...");
     auto *job = new AsyncJob{false, prompt};
-    xTaskCreatePinnedToCore(aiWorkerTask, "ghost_ai", 12288, job, 3, nullptr, 0);
+    if (xTaskCreatePinnedToCoreWithCaps(aiWorkerTask, "ghost_ai", 12288, job, 3, nullptr, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        delete job;
+        s_busy.store(false);
+        setState(AiState::Error, "TASK ALLOC ERR");
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
@@ -573,8 +580,10 @@ esp_err_t AiAgent::stopVoiceAndQueryAsync()
     if (s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
     setState(AiState::Transcribing, "PROCESSING AUDIO...");
     auto *job = new AsyncJob{true, ""};
-    if (xTaskCreatePinnedToCore(aiWorkerTask, "ghost_voice", 12288, job, 3, nullptr, 0) != pdPASS) {
+    if (xTaskCreatePinnedToCoreWithCaps(aiWorkerTask, "ghost_voice", 12288, job, 3, nullptr, 0,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         delete job;
+        (void)AudioEngine::instance().stopVoiceCaptureAsWav();
         s_busy.store(false);
         setState(AiState::Error, "TASK ALLOC ERR");
         return ESP_ERR_NO_MEM;
