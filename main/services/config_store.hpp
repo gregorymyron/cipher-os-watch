@@ -56,6 +56,7 @@ struct OsConfig {
     int brightness = 85;
     int sleep_timeout_sec = 90;
     bool wrist_wake = true;
+    bool shake_to_ai = false;
     bool deauth_ids_alert = true;
     int speaker_volume = 80;
 

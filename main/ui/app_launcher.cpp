@@ -16,14 +16,15 @@ struct AppTile {
 };
 
 constexpr AppTile TILES[] = {
-    {AppId::AiGhost,   "GHOST//AI",   "Voice + Unchained LLM", COL_PURPLE},
-    {AppId::WifiRecon, "WIFI//RECON", "Scan + IDS + PCAP",     COL_GREEN},
-    {AppId::BleRadar,  "BLE//RADAR",  "Trackers + HID Deck",   COL_AMBER},
-    {AppId::AudioLab,  "AUDIO//LAB",  "32-Band FFT + Rec",     COL_CYAN},
-    {AppId::ImuLab,    "IMU//SENSE",  "Horizon + 6-Axis",      COL_GREEN},
-    {AppId::PwrSys,    "PWR//SYS",    "AXP2101 + I2C Scan",    COL_AMBER},
-    {AppId::FileVault, "FS//VAULT",   "SD Explorer + WAV",     COL_CYAN},
-    {AppId::Toolkit,   "TOOLS//KIT",  "2FA + Torch + Probe",   COL_RED},
+    {AppId::AiGhost,   "GHOST AI",    "Your Unchained AI",    COL_PURPLE},
+    {AppId::Settings,  "SETUP & HELP","Wi-Fi, AI & Controls", COL_CYAN},
+    {AppId::WifiRecon, "WI-FI RECON", "Scanner + IDS + PCAP", COL_GREEN},
+    {AppId::BleRadar,  "BLUETOOTH",   "Radar + BT Keyboard",  COL_AMBER},
+    {AppId::AudioLab,  "AUDIO LAB",   "Mic FFT + Voice Rec",  COL_CYAN},
+    {AppId::ImuLab,    "MOTION",      "Level + 6-Axis IMU",   COL_GREEN},
+    {AppId::PwrSys,    "HARDWARE",    "Battery + I2C + Buzz", COL_AMBER},
+    {AppId::Toolkit,   "TOOLS",       "2FA + Torch + Timer",  COL_RED},
+    {AppId::FileVault, "FILES",       "SD Vault + WAV Play",  COL_CYAN},
 };
 
 void onTileClick(lv_event_t *e)
@@ -62,11 +63,11 @@ AppScreen buildLauncherApp(lv_obj_t *parent)
     // Brightness Quick Bar
     lv_obj_t *bcard = makeCard(root, SCREEN_W - 24, 52, COL_BORDER);
     lv_obj_set_pos(bcard, 0, 0);
-    lv_obj_t *blbl = makeLabel(bcard, "AMOLED", &lv_font_montserrat_12, COL_MUTED);
+    lv_obj_t *blbl = makeLabel(bcard, "BRIGHTNESS", &lv_font_montserrat_12, COL_MUTED);
     lv_obj_align(blbl, LV_ALIGN_LEFT_MID, 0, 0);
 
     lv_obj_t *slider = lv_slider_create(bcard);
-    lv_obj_set_size(slider, 260, 12);
+    lv_obj_set_size(slider, 240, 12);
     lv_obj_align(slider, LV_ALIGN_RIGHT_MID, -6, 0);
     lv_slider_set_range(slider, 10, 100);
     lv_slider_set_value(slider, BoardHal::instance().getBrightness(), LV_ANIM_OFF);
@@ -76,9 +77,9 @@ AppScreen buildLauncherApp(lv_obj_t *parent)
     lv_obj_add_event_cb(slider, onBrightnessChange, LV_EVENT_VALUE_CHANGED, nullptr);
     lv_obj_add_event_cb(slider, onBrightnessRelease, LV_EVENT_RELEASED, nullptr);
 
-    // 2-Column Cyber App Matrix
+    // 2-Column App Matrix
     constexpr int CARD_W = 186;
-    constexpr int CARD_H = 88;
+    constexpr int CARD_H = 84;
     constexpr int GAP_X  = 14;
     constexpr int GAP_Y  = 12;
     int start_y = 64;

@@ -72,6 +72,7 @@ std::atomic<int> s_saved_brightness{85};
 std::atomic<bool> s_screen_asleep{false};
 std::atomic<int> s_sleep_timeout_sec{60};
 std::atomic<bool> s_wrist_wake{true};
+std::atomic<bool> s_double_shake_en{false};
 std::atomic<int64_t> s_last_activity_us{0};
 
 int pmuReadCb(uint8_t, uint8_t reg, uint8_t *data, uint8_t len)
@@ -402,6 +403,11 @@ void BoardHal::setWristWakeEnabled(bool enabled)
     s_wrist_wake.store(enabled);
 }
 
+void BoardHal::setDoubleShakeEnabled(bool enabled)
+{
+    s_double_shake_en.store(enabled);
+}
+
 void BoardHal::powerOffDevice()
 {
     hapticPulseMs(80);
@@ -664,8 +670,8 @@ void BoardHal::pollImu(int64_t now_us)
     }
     prev_mag = mag;
 
-    // Double-shake detection (>2.4g spikes within 650ms)
-    if (mag > 2.4f && (now_us - last_shake_us) > 150000) {
+    // Optional double-shake gesture (disabled by default to avoid accidental triggers)
+    if (s_double_shake_en.load() && mag > 2.9f && (now_us - last_shake_us) > 180000) {
         if ((now_us - last_shake_us) < 650000) {
             shake_count++;
             if (shake_count >= 2) {

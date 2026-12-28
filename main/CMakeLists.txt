@@ -21,6 +21,7 @@ idf_component_register(
         "ui/app_pwr_sys.cpp"
         "ui/app_file_vault.cpp"
         "ui/app_toolkit.cpp"
+        "ui/app_settings.cpp"
     INCLUDE_DIRS
         "."
     REQUIRES

@@ -16,6 +16,7 @@ enum class AppId {
     PwrSys,
     FileVault,
     Toolkit,
+    Settings,
 };
 
 struct AppScreen {
@@ -30,6 +31,7 @@ public:
 
     void init(lv_display_t *disp);
     void openApp(AppId app);
+    void goBack();
     AppId currentApp() const;
     void showToast(const std::string &msg, uint32_t color_hex = 0x00F0FF);
     void toggleFlashlightOverlay();
@@ -37,12 +39,9 @@ public:
 private:
     UiManager() = default;
     void buildShell();
-    void updateStatusBar();
     void clearActiveApp();
-    void handleButtonEvent(int ev_code);
 };
 
-// Individual app builders (defined in main/ui/app_*.cpp)
 AppScreen buildWatchfaceApp(lv_obj_t *parent);
 AppScreen buildLauncherApp(lv_obj_t *parent);
 AppScreen buildAiGhostApp(lv_obj_t *parent);
@@ -53,5 +52,6 @@ AppScreen buildImuLabApp(lv_obj_t *parent);
 AppScreen buildPwrSysApp(lv_obj_t *parent);
 AppScreen buildFileVaultApp(lv_obj_t *parent);
 AppScreen buildToolkitApp(lv_obj_t *parent);
+AppScreen buildSettingsApp(lv_obj_t *parent);
 
 } // namespace cipher::ui

@@ -43,28 +43,26 @@ void wfRefresh(lv_timer_t *)
     auto sn = WifiRecon::instance().getSnifferStats();
 
     lv_bar_set_value(s_batt_bar, p.battery_percent, LV_ANIM_OFF);
-    lv_label_set_text_fmt(s_batt_val, "%d%%  %umV  %s", p.battery_percent, p.battery_mv, p.charge_state);
-    lv_label_set_text_fmt(s_steps_val, "STEPS: %lu   G: %.2f   TEMP: %.0fC",
-                          static_cast<unsigned long>(im.steps), im.magnitude_g, p.die_temp_c);
+    lv_label_set_text_fmt(s_batt_val, "BATTERY %d%%  (%umV  %s)", p.battery_percent, p.battery_mv, p.charge_state);
+    lv_label_set_text_fmt(s_steps_val, "STEPS: %lu   TEMP: %.0f C",
+                          static_cast<unsigned long>(im.steps), p.die_temp_c);
 
     if (ws.sta_connected) {
-        lv_label_set_text_fmt(s_net_info, "WEB DECK: http://%s", ws.sta_ip.c_str());
+        lv_label_set_text_fmt(s_net_info, "WEB PORTAL: http://%s  (Tap Setup)", ws.sta_ip.c_str());
         lv_obj_set_style_text_color(s_net_info, lv_color_hex(COL_GREEN), LV_PART_MAIN);
     } else if (ws.ap_active) {
-        lv_label_set_text_fmt(s_net_info, "AP '%s' -> http://192.168.4.1", ws.ap_ssid.c_str());
+        lv_label_set_text_fmt(s_net_info, "SETUP: Join '%s' -> 192.168.4.1", ws.ap_ssid.c_str());
         lv_obj_set_style_text_color(s_net_info, lv_color_hex(COL_AMBER), LV_PART_MAIN);
     } else {
-        lv_label_set_text(s_net_info, "NET: OFFLINE");
+        lv_label_set_text(s_net_info, "WI-FI OFFLINE  (Tap Setup)");
         lv_obj_set_style_text_color(s_net_info, lv_color_hex(COL_MUTED), LV_PART_MAIN);
     }
 
     if (sn.deauth_alert) {
-        lv_label_set_text(s_rf_info, "!! DEAUTH FLOOD DETECTED !!");
+        lv_label_set_text(s_rf_info, "!! DEAUTH ATTACK DETECTED !!");
         lv_obj_set_style_text_color(s_rf_info, lv_color_hex(COL_RED), LV_PART_MAIN);
     } else {
-        auto devs = BleRadar::instance().getDevices();
-        lv_label_set_text_fmt(s_rf_info, "BLE: %zu  |  SNIFF: %s  |  BOOT=APPS  HOLD=AI",
-                              devs.size(), sn.active ? "ON" : "IDLE");
+        lv_label_set_text(s_rf_info, "Swipe left or tap ALL APPS to explore");
         lv_obj_set_style_text_color(s_rf_info, lv_color_hex(COL_MUTED), LV_PART_MAIN);
     }
 }
@@ -102,14 +100,17 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
     s_sec_lbl = makeLabel(clk_card, ":00", &lv_font_montserrat_24, COL_GREEN);
     lv_obj_align_to(s_sec_lbl, s_hm_lbl, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -6);
 
-    s_date_lbl = makeLabel(clk_card, "SAT  DEC 26  2026", &lv_font_montserrat_16, COL_TEXT);
+    s_date_lbl = makeLabel(clk_card, "MON  DEC 28  2026", &lv_font_montserrat_16, COL_TEXT);
     lv_obj_align(s_date_lbl, LV_ALIGN_BOTTOM_MID, 0, -6);
 
-    // Telemetry HUD Card
+    // Clickable Telemetry / Setup Card
     lv_obj_t *hud = makeCard(root, SCREEN_W - 24, 134, COL_BORDER);
     lv_obj_align(hud, LV_ALIGN_TOP_MID, 0, 166);
+    lv_obj_add_flag(hud, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(hud, onDockBtn, LV_EVENT_CLICKED,
+                        reinterpret_cast<void *>(static_cast<intptr_t>(AppId::Settings)));
 
-    s_batt_val = makeLabel(hud, "100%  4200mV", &lv_font_montserrat_14, COL_GREEN);
+    s_batt_val = makeLabel(hud, "BATTERY 100%", &lv_font_montserrat_14, COL_GREEN);
     lv_obj_align(s_batt_val, LV_ALIGN_TOP_LEFT, 0, 0);
 
     s_batt_bar = lv_bar_create(hud);
@@ -124,32 +125,32 @@ AppScreen buildWatchfaceApp(lv_obj_t *parent)
     s_steps_val = makeLabel(hud, "STEPS: 0", &lv_font_montserrat_14, COL_TEXT);
     lv_obj_align(s_steps_val, LV_ALIGN_TOP_LEFT, 0, 44);
 
-    s_net_info = makeLabel(hud, "AP 'CIPHER-WATCH' -> 192.168.4.1", &lv_font_montserrat_14, COL_AMBER);
+    s_net_info = makeLabel(hud, "SETUP: Join 'CIPHER-WATCH' -> 192.168.4.1", &lv_font_montserrat_14, COL_AMBER);
     lv_obj_align(s_net_info, LV_ALIGN_TOP_LEFT, 0, 72);
 
-    s_rf_info = makeLabel(hud, "BLE: 0 | SNIFF: IDLE", &lv_font_montserrat_12, COL_MUTED);
+    s_rf_info = makeLabel(hud, "Swipe left or tap ALL APPS to explore", &lv_font_montserrat_12, COL_MUTED);
     lv_obj_align(s_rf_info, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
-    // Bottom Cyber Quick Dock (big wrist-friendly buttons)
+    // Bottom Quick Dock
     lv_obj_t *btn_ai = makeButton(root, "GHOST AI", 184, 64, COL_PURPLE, 0x160D26, &lv_font_montserrat_20);
     lv_obj_align(btn_ai, LV_ALIGN_BOTTOM_LEFT, 0, -68);
     lv_obj_add_event_cb(btn_ai, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::AiGhost)));
 
-    lv_obj_t *btn_apps = makeButton(root, "APPS", 184, 64, COL_CYAN, 0x091A26, &lv_font_montserrat_20);
+    lv_obj_t *btn_apps = makeButton(root, "ALL APPS", 184, 64, COL_CYAN, 0x091A26, &lv_font_montserrat_20);
     lv_obj_align(btn_apps, LV_ALIGN_BOTTOM_RIGHT, 0, -68);
     lv_obj_add_event_cb(btn_apps, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::Launcher)));
 
-    lv_obj_t *btn_wifi = makeButton(root, "WIFI RECON", 120, 52, COL_GREEN, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_t *btn_wifi = makeButton(root, "WI-FI", 120, 52, COL_GREEN, COL_CARD_ALT, &lv_font_montserrat_14);
     lv_obj_align(btn_wifi, LV_ALIGN_BOTTOM_LEFT, 0, -4);
     lv_obj_add_event_cb(btn_wifi, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::WifiRecon)));
 
-    lv_obj_t *btn_ble = makeButton(root, "BLE RADAR", 120, 52, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_t *btn_ble = makeButton(root, "BLUETOOTH", 120, 52, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
     lv_obj_align(btn_ble, LV_ALIGN_BOTTOM_MID, 0, -4);
     lv_obj_add_event_cb(btn_ble, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::BleRadar)));
 
-    lv_obj_t *btn_kit = makeButton(root, "2FA / KIT", 120, 52, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_align(btn_kit, LV_ALIGN_BOTTOM_RIGHT, 0, -4);
-    lv_obj_add_event_cb(btn_kit, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::Toolkit)));
+    lv_obj_t *btn_set = makeButton(root, "SETUP", 120, 52, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_14);
+    lv_obj_align(btn_set, LV_ALIGN_BOTTOM_RIGHT, 0, -4);
+    lv_obj_add_event_cb(btn_set, onDockBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(AppId::Settings)));
 
     wfRefresh(nullptr);
     lv_timer_t *tmr = lv_timer_create(wfRefresh, 500, nullptr);

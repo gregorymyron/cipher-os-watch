@@ -166,6 +166,7 @@ void ConfigStore::applyRuntimeSettings()
     hal.setBrightness(c.brightness);
     hal.setSleepTimeoutSec(c.sleep_timeout_sec);
     hal.setWristWakeEnabled(c.wrist_wake);
+    hal.setDoubleShakeEnabled(c.shake_to_ai);
 }
 
 OsConfig ConfigStore::get() const
@@ -216,6 +217,7 @@ std::string ConfigStore::toJson(bool mask_secrets) const
     cJSON_AddNumberToObject(root, "brightness", c.brightness);
     cJSON_AddNumberToObject(root, "sleep_timeout_sec", c.sleep_timeout_sec);
     cJSON_AddBoolToObject(root, "wrist_wake", c.wrist_wake);
+    cJSON_AddBoolToObject(root, "shake_to_ai", c.shake_to_ai);
     cJSON_AddBoolToObject(root, "deauth_ids_alert", c.deauth_ids_alert);
     cJSON_AddNumberToObject(root, "speaker_volume", c.speaker_volume);
 
@@ -281,6 +283,7 @@ bool ConfigStore::applyJson(const std::string &json_str)
     readInt(root, "brightness", s_cfg.brightness);
     readInt(root, "sleep_timeout_sec", s_cfg.sleep_timeout_sec);
     readBool(root, "wrist_wake", s_cfg.wrist_wake);
+    readBool(root, "shake_to_ai", s_cfg.shake_to_ai);
     readBool(root, "deauth_ids_alert", s_cfg.deauth_ids_alert);
     readInt(root, "speaker_volume", s_cfg.speaker_volume);
 

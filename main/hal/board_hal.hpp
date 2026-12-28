@@ -92,6 +92,7 @@ public:
     void notifyUserActivity();
     void setSleepTimeoutSec(int sec);
     void setWristWakeEnabled(bool enabled);
+    void setDoubleShakeEnabled(bool enabled);
     void powerOffDevice();
 
     // RTC (PCF85063A)

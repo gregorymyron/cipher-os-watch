@@ -16,6 +16,7 @@ namespace {
 lv_obj_t *s_root_screen = nullptr;
 lv_obj_t *s_status_bar = nullptr;
 lv_obj_t *s_back_btn = nullptr;
+lv_obj_t *s_back_lbl = nullptr;
 lv_obj_t *s_title_lbl = nullptr;
 lv_obj_t *s_net_lbl = nullptr;
 lv_obj_t *s_time_lbl = nullptr;
@@ -34,15 +35,16 @@ const char *appTitle(AppId id)
 {
     switch (id) {
         case AppId::Watchface: return "CIPHER//OS";
-        case AppId::Launcher:  return "APP MATRIX";
-        case AppId::AiGhost:   return "GHOST//AI";
-        case AppId::WifiRecon: return "WIFI//RECON";
-        case AppId::BleRadar:  return "BLE//RADAR";
-        case AppId::AudioLab:  return "AUDIO//LAB";
-        case AppId::ImuLab:    return "IMU//SENSE";
-        case AppId::PwrSys:    return "PWR//SYS";
-        case AppId::FileVault: return "FS//VAULT";
-        case AppId::Toolkit:   return "TOOLS//KIT";
+        case AppId::Launcher:  return "ALL APPS";
+        case AppId::AiGhost:   return "GHOST AI";
+        case AppId::WifiRecon: return "WI-FI RECON";
+        case AppId::BleRadar:  return "BLUETOOTH";
+        case AppId::AudioLab:  return "AUDIO LAB";
+        case AppId::ImuLab:    return "MOTION / IMU";
+        case AppId::PwrSys:    return "HARDWARE";
+        case AppId::FileVault: return "FILES";
+        case AppId::Toolkit:   return "TOOLS";
+        case AppId::Settings:  return "SETUP & HELP";
     }
     return "CIPHER//OS";
 }
@@ -52,14 +54,24 @@ void onTouchActivity(lv_event_t *)
     BoardHal::instance().notifyUserActivity();
 }
 
+void onScreenGesture(lv_event_t *)
+{
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) return;
+    lv_dir_t dir = lv_indev_get_gesture_dir(indev);
+    if (dir == LV_DIR_RIGHT && s_current_app != AppId::Watchface) {
+        BoardHal::instance().haptic(HapticPattern::Click);
+        UiManager::instance().goBack();
+    } else if (dir == LV_DIR_LEFT && s_current_app == AppId::Watchface) {
+        BoardHal::instance().haptic(HapticPattern::Click);
+        UiManager::instance().openApp(AppId::Launcher);
+    }
+}
+
 void onBackClick(lv_event_t *)
 {
     BoardHal::instance().haptic(HapticPattern::Click);
-    if (s_current_app == AppId::Launcher) {
-        UiManager::instance().openApp(AppId::Watchface);
-    } else if (s_current_app != AppId::Watchface) {
-        UiManager::instance().openApp(AppId::Launcher);
-    }
+    UiManager::instance().goBack();
 }
 
 void onFlashOverlayClick(lv_event_t *)
@@ -122,7 +134,7 @@ void asyncButtonDispatch(void *arg)
             break;
         case ButtonEvent::BootLong:
             ui.openApp(AppId::AiGhost);
-            ui.showToast("GHOST//AI READY", COL_CYAN);
+            ui.showToast("GHOST AI READY", COL_PURPLE);
             break;
         case ButtonEvent::PwrShort:
             hal.setScreenSleep(!hal.isScreenAsleep());
@@ -132,7 +144,7 @@ void asyncButtonDispatch(void *arg)
             break;
         case ButtonEvent::DoubleShake:
             ui.openApp(AppId::AiGhost);
-            ui.showToast("SHAKE -> GHOST//AI", COL_PURPLE);
+            ui.showToast("GHOST AI", COL_PURPLE);
             break;
         case ButtonEvent::WristWake:
             break;
@@ -155,6 +167,7 @@ void UiManager::init(lv_display_t *disp)
     lv_obj_set_style_bg_opa(s_root_screen, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_clear_flag(s_root_screen, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_root_screen, onTouchActivity, LV_EVENT_PRESSED, nullptr);
+    lv_obj_add_event_cb(s_root_screen, onScreenGesture, LV_EVENT_GESTURE, nullptr);
 
     buildShell();
     lv_timer_create(statusBarTimerCb, 1000, nullptr);
@@ -184,19 +197,19 @@ void UiManager::buildShell()
     lv_obj_clear_flag(s_status_bar, LV_OBJ_FLAG_SCROLLABLE);
 
     s_back_btn = lv_button_create(s_status_bar);
-    lv_obj_set_size(s_back_btn, 46, 30);
+    lv_obj_set_size(s_back_btn, 72, 30);
     lv_obj_align(s_back_btn, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_set_style_bg_color(s_back_btn, lv_color_hex(COL_CARD_ALT), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_back_btn, lv_color_hex(COL_CYAN), LV_PART_MAIN);
     lv_obj_set_style_border_width(s_back_btn, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_back_btn, 6, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_back_btn, 7, LV_PART_MAIN);
     lv_obj_set_style_shadow_width(s_back_btn, 0, LV_PART_MAIN);
     lv_obj_add_event_cb(s_back_btn, onBackClick, LV_EVENT_CLICKED, nullptr);
-    lv_obj_t *blbl = makeLabel(s_back_btn, "<", &lv_font_montserrat_18, COL_CYAN);
-    lv_obj_center(blbl);
+    s_back_lbl = makeLabel(s_back_btn, "< BACK", &lv_font_montserrat_12, COL_CYAN);
+    lv_obj_center(s_back_lbl);
 
     s_title_lbl = makeLabel(s_status_bar, "CIPHER//OS", &lv_font_montserrat_16, COL_CYAN);
-    lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 54, 0);
+    lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 80, 0);
 
     s_batt_lbl = makeLabel(s_status_bar, "100%", &lv_font_montserrat_14, COL_GREEN);
     lv_obj_align(s_batt_lbl, LV_ALIGN_RIGHT_MID, 0, 0);
@@ -205,7 +218,7 @@ void UiManager::buildShell()
     lv_obj_align(s_time_lbl, LV_ALIGN_RIGHT_MID, -56, 0);
 
     s_net_lbl = makeLabel(s_status_bar, "", &lv_font_montserrat_12, COL_AMBER);
-    lv_obj_align(s_net_lbl, LV_ALIGN_RIGHT_MID, -110, 0);
+    lv_obj_align(s_net_lbl, LV_ALIGN_RIGHT_MID, -108, 0);
 
     // Main app body container
     s_body = lv_obj_create(s_root_screen);
@@ -218,7 +231,7 @@ void UiManager::buildShell()
     lv_obj_set_style_pad_all(s_body, 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_body, LV_OBJ_FLAG_SCROLLABLE);
 
-    // Floating Toast Banner (on top layer)
+    // Floating Toast Banner
     s_toast = lv_obj_create(lv_layer_top());
     lv_obj_set_size(s_toast, SCREEN_W - 40, 38);
     lv_obj_align(s_toast, LV_ALIGN_TOP_MID, 0, STATUS_BAR_H + 8);
@@ -264,6 +277,15 @@ void UiManager::clearActiveApp()
     }
 }
 
+void UiManager::goBack()
+{
+    if (s_current_app == AppId::Launcher) {
+        openApp(AppId::Watchface);
+    } else if (s_current_app != AppId::Watchface) {
+        openApp(AppId::Launcher);
+    }
+}
+
 void UiManager::openApp(AppId app)
 {
     clearActiveApp();
@@ -274,8 +296,9 @@ void UiManager::openApp(AppId app)
         lv_obj_add_flag(s_back_btn, LV_OBJ_FLAG_HIDDEN);
         lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 2, 0);
     } else {
+        lv_label_set_text(s_back_lbl, (app == AppId::Launcher) ? "< HOME" : "< APPS");
         lv_obj_remove_flag(s_back_btn, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 54, 0);
+        lv_obj_align(s_title_lbl, LV_ALIGN_LEFT_MID, 80, 0);
     }
 
     switch (app) {
@@ -289,6 +312,7 @@ void UiManager::openApp(AppId app)
         case AppId::PwrSys:    s_active = buildPwrSysApp(s_body); break;
         case AppId::FileVault: s_active = buildFileVaultApp(s_body); break;
         case AppId::Toolkit:   s_active = buildToolkitApp(s_body); break;
+        case AppId::Settings:  s_active = buildSettingsApp(s_body); break;
     }
 }
 
