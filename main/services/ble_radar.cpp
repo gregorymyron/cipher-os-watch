@@ -6,12 +6,17 @@
 #include <cstdio>
 #include <cstring>
 
+#include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "host/ble_att.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
 #include "host/ble_hs.h"
@@ -23,7 +28,9 @@
 #include "services/gatt/ble_svc_gatt.h"
 
 #include "hal/board_hal.hpp"
+#include "services/config_store.hpp"
 #include "services/data_sync.hpp"
+#include "services/wifi_recon.hpp"
 
 namespace cipher {
 
@@ -41,15 +48,161 @@ std::atomic<bool> s_hid_adv{false};
 std::atomic<uint16_t> s_conn_handle{BLE_HS_CONN_HANDLE_NONE};
 uint8_t s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
 
-// GATT characteristic value handles for HOGP
+// GATT characteristic value handles for HOGP + Config Console
 uint16_t s_hid_input_kb_handle = 0;
 uint16_t s_hid_input_media_handle = 0;
 uint16_t s_hid_input_mouse_handle = 0;
+uint16_t s_cfg_tx_handle = 0;
 uint8_t s_hid_proto_mode = 1; // Report Protocol
 uint8_t s_hid_ctrl_point = 0;
 uint8_t s_hid_kb_report[8] = {};
 uint8_t s_hid_media_report[2] = {};
 uint8_t s_hid_mouse_report[4] = {};
+
+// BLE Config Console RX accumulator & async command worker
+SemaphoreHandle_t s_cfg_mux = nullptr;
+std::string s_ble_rx_buf;
+QueueHandle_t s_ble_cmd_q = nullptr;
+TaskHandle_t s_ble_cfg_task = nullptr;
+
+esp_err_t notifyReport(uint16_t val_handle, const uint8_t *data, size_t len);
+
+void sendBleConfigLine(const std::string &line)
+{
+    uint16_t ch = s_conn_handle.load();
+    if (ch == BLE_HS_CONN_HANDLE_NONE || s_cfg_tx_handle == 0) return;
+
+    uint16_t mtu = ble_att_mtu(ch);
+    size_t chunk_sz = (mtu > 23) ? std::min<size_t>(mtu - 3, 180) : 20;
+
+    std::string payload = line;
+    if (payload.empty() || payload.back() != '\n') payload.push_back('\n');
+
+    size_t pos = 0;
+    while (pos < payload.size() && s_conn_handle.load() == ch) {
+        size_t n = std::min<size_t>(chunk_sz, payload.size() - pos);
+        notifyReport(s_cfg_tx_handle, reinterpret_cast<const uint8_t *>(payload.data() + pos), n);
+        pos += n;
+        vTaskDelay(pdMS_TO_TICKS(16));
+    }
+}
+
+void bleCfgWorkerTask(void *)
+{
+    std::string *cmd_ptr = nullptr;
+    while (true) {
+        if (xQueueReceive(s_ble_cmd_q, &cmd_ptr, portMAX_DELAY) == pdTRUE && cmd_ptr) {
+            std::string cmd = std::move(*cmd_ptr);
+            delete cmd_ptr;
+            cmd_ptr = nullptr;
+
+            // Trim trailing CR/LF/spaces
+            while (!cmd.empty() && (cmd.back() == '\r' || cmd.back() == '\n' || cmd.back() == ' ')) {
+                cmd.pop_back();
+            }
+            if (cmd.empty()) continue;
+
+            ESP_LOGI(TAG, "BLE Config cmd: %.32s", cmd.c_str());
+
+            if (cmd == "GET_CFG") {
+                sendBleConfigLine("CFG:" + ConfigStore::instance().toJson(true));
+            } else if (cmd == "GET_TELE") {
+                auto p = BoardHal::instance().getPower();
+                auto im = BoardHal::instance().getImu();
+                auto ws = WifiRecon::instance().getStatus();
+                auto ds = DataSync::instance().getStats();
+                auto w = DataSync::instance().getWeather();
+
+                cJSON *root = cJSON_CreateObject();
+                cJSON_AddNumberToObject(root, "batt_pct", p.battery_percent);
+                cJSON_AddNumberToObject(root, "batt_mv", p.battery_mv);
+                cJSON_AddStringToObject(root, "charge_state", p.charge_state);
+                cJSON_AddBoolToObject(root, "sta_connected", ws.sta_connected);
+                cJSON_AddStringToObject(root, "sta_ssid", ws.sta_ssid.c_str());
+                cJSON_AddStringToObject(root, "sta_ip", ws.sta_ip.c_str());
+                cJSON_AddStringToObject(root, "ap_ip", ws.ap_ip.c_str());
+                cJSON_AddNumberToObject(root, "steps", static_cast<double>(im.steps));
+                cJSON_AddNumberToObject(root, "intel_logged", static_cast<double>(ds.total_logged));
+                cJSON_AddNumberToObject(root, "intel_up", static_cast<double>(ds.total_uploaded));
+                cJSON_AddNumberToObject(root, "uptime_s", static_cast<double>(esp_timer_get_time() / 1000000LL));
+                if (w.valid) {
+                    char wbuf[64];
+                    std::snprintf(wbuf, sizeof(wbuf), "%.0fF / %.0fC %s", w.temp_f, w.temp_c, w.condition);
+                    cJSON_AddStringToObject(root, "weather", wbuf);
+                } else {
+                    cJSON_AddStringToObject(root, "weather", ws.sta_connected ? "SYNCING" : "OFFLINE");
+                }
+                char *s = cJSON_PrintUnformatted(root);
+                cJSON_Delete(root);
+                if (s) {
+                    sendBleConfigLine(std::string("TELE:") + s);
+                    cJSON_free(s);
+                }
+            } else if (cmd == "SCAN_WIFI") {
+                WifiRecon::instance().startScan();
+                for (int i = 0; i < 45 && WifiRecon::instance().isScanning(); ++i) {
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                }
+                auto aps = WifiRecon::instance().getScanResults();
+                cJSON *arr = cJSON_CreateArray();
+                for (size_t i = 0; i < aps.size() && i < 20; ++i) {
+                    if (aps[i].hidden) continue;
+                    cJSON *o = cJSON_CreateObject();
+                    cJSON_AddStringToObject(o, "ssid", aps[i].ssid.c_str());
+                    cJSON_AddNumberToObject(o, "rssi", aps[i].rssi);
+                    cJSON_AddNumberToObject(o, "ch", aps[i].channel);
+                    cJSON_AddStringToObject(o, "auth", aps[i].authStr());
+                    cJSON_AddItemToArray(arr, o);
+                }
+                char *s = cJSON_PrintUnformatted(arr);
+                cJSON_Delete(arr);
+                if (s) {
+                    sendBleConfigLine(std::string("WIFI:") + s);
+                    cJSON_free(s);
+                }
+            } else if (cmd.rfind("SET_CFG:", 0) == 0) {
+                std::string json = cmd.substr(8);
+                OsConfig before = ConfigStore::instance().get();
+                if (ConfigStore::instance().applyJson(json)) {
+                    OsConfig after = ConfigStore::instance().get();
+                    ConfigStore::instance().save();
+                    bool wifi_changed = (before.wifi_ssid != after.wifi_ssid ||
+                                         before.wifi_pass != after.wifi_pass ||
+                                         before.ap_ssid != after.ap_ssid ||
+                                         before.ap_pass != after.ap_pass ||
+                                         before.ap_always_on != after.ap_always_on);
+                    if (wifi_changed) {
+                        WifiRecon::instance().applyConfigAsync();
+                    }
+                    BoardHal::instance().haptic(HapticPattern::Success);
+                    sendBleConfigLine(wifi_changed
+                        ? "SAVED:{\"ok\":true,\"wifi_reconnecting\":true}"
+                        : "SAVED:{\"ok\":true,\"wifi_reconnecting\":false}");
+                } else {
+                    sendBleConfigLine("SAVED:{\"ok\":false,\"error\":\"Invalid JSON\"}");
+                }
+            } else if (cmd == "TEST_WEBHOOK") {
+                std::string status;
+                bool ok = DataSync::instance().testWebhook(status);
+                cJSON *o = cJSON_CreateObject();
+                cJSON_AddBoolToObject(o, "ok", ok);
+                cJSON_AddStringToObject(o, "status", status.c_str());
+                char *s = cJSON_PrintUnformatted(o);
+                cJSON_Delete(o);
+                if (s) {
+                    sendBleConfigLine(std::string("WEBHOOK:") + s);
+                    cJSON_free(s);
+                }
+            } else if (cmd == "REBOOT") {
+                sendBleConfigLine("OK:REBOOTING");
+                vTaskDelay(pdMS_TO_TICKS(350));
+                esp_restart();
+            } else {
+                sendBleConfigLine("ERR:UNKNOWN_CMD");
+            }
+        }
+    }
+}
 
 // Standard USB HID Report Map:
 // Report ID 1: Boot/Standard Keyboard (8 bytes: mod, reserved, 6 keycodes)
@@ -186,6 +339,35 @@ static int gattAccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt *ctxt, v
             return os_mbuf_append(ctxt->om, s_hid_mouse_report, sizeof(s_hid_mouse_report)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         case 13: // Report Ref Mouse
             return os_mbuf_append(ctxt->om, s_report_ref_mouse, sizeof(s_report_ref_mouse)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 14: // BLE Config RX (Write chunks ending in \n)
+            if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR && s_cfg_mux && s_ble_cmd_q) {
+                uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
+                if (len > 0 && len <= 512) {
+                    char tmp[512];
+                    os_mbuf_copydata(ctxt->om, 0, len, tmp);
+                    xSemaphoreTake(s_cfg_mux, portMAX_DELAY);
+                    if (s_ble_rx_buf.size() + len > 16384) {
+                        s_ble_rx_buf.clear();
+                    }
+                    s_ble_rx_buf.append(tmp, len);
+                    size_t nl = std::string::npos;
+                    while ((nl = s_ble_rx_buf.find('\n')) != std::string::npos) {
+                        auto *line = new std::string(s_ble_rx_buf.substr(0, nl));
+                        s_ble_rx_buf.erase(0, nl + 1);
+                        if (xQueueSend(s_ble_cmd_q, &line, 0) != pdTRUE) {
+                            delete line;
+                        }
+                    }
+                    xSemaphoreGive(s_cfg_mux);
+                }
+                return 0;
+            }
+            return 0;
+        case 15: // BLE Config TX (Read/Notify)
+        {
+            const char *ready = "CIPHER//OS v2.1 BLE READY\n";
+            return os_mbuf_append(ctxt->om, ready, std::strlen(ready)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
         default:
             return BLE_ATT_ERR_UNLIKELY;
     }
@@ -203,6 +385,17 @@ static ble_uuid16_t s_uuid_hid_ctrl   = BLE_UUID16_INIT(0x2A4C);
 static ble_uuid16_t s_uuid_hid_rep    = BLE_UUID16_INIT(0x2A4D);
 static ble_uuid16_t s_uuid_hid_proto  = BLE_UUID16_INIT(0x2A4E);
 static ble_uuid16_t s_uuid_rep_ref    = BLE_UUID16_INIT(0x2908);
+
+// 128-bit CIPHER Config GATT Service (NUS standard UUIDs, little-endian)
+// Service: 6e400001-b5a3-f393-e0a9-e50e24dcca9e
+// RX:      6e400002-b5a3-f393-e0a9-e50e24dcca9e
+// TX:      6e400003-b5a3-f393-e0a9-e50e24dcca9e
+static ble_uuid128_t s_uuid_cfg_svc = BLE_UUID128_INIT(
+    0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x01, 0x00, 0x40, 0x6e);
+static ble_uuid128_t s_uuid_cfg_rx  = BLE_UUID128_INIT(
+    0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x02, 0x00, 0x40, 0x6e);
+static ble_uuid128_t s_uuid_cfg_tx  = BLE_UUID128_INIT(
+    0x9e, 0xca, 0xdc, 0x24, 0x0e, 0xe5, 0xa9, 0xe0, 0x93, 0xf3, 0xa3, 0xb5, 0x03, 0x00, 0x40, 0x6e);
 
 static struct ble_gatt_dsc_def s_kb_dscs[] = {
     { .uuid = &s_uuid_rep_ref.u, .att_flags = BLE_ATT_F_READ, .min_key_size = 0, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(10) },
@@ -241,10 +434,17 @@ static struct ble_gatt_chr_def s_hid_chrs[] = {
     { 0 }
 };
 
+static struct ble_gatt_chr_def s_cfg_chrs[] = {
+    { .uuid = &s_uuid_cfg_rx.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(14), .descriptors = nullptr, .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP, .min_key_size = 0, .val_handle = nullptr, .cpfd = nullptr },
+    { .uuid = &s_uuid_cfg_tx.u, .access_cb = gattAccessCb, .arg = reinterpret_cast<void *>(15), .descriptors = nullptr, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY, .min_key_size = 0, .val_handle = &s_cfg_tx_handle, .cpfd = nullptr },
+    { 0 }
+};
+
 static const struct ble_gatt_svc_def s_gatt_svcs[] = {
-    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_dis.u, .includes = nullptr, .characteristics = s_dis_chrs },
-    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_bas.u, .includes = nullptr, .characteristics = s_bas_chrs },
-    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_hid.u, .includes = nullptr, .characteristics = s_hid_chrs },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_dis.u,     .includes = nullptr, .characteristics = s_dis_chrs },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_bas.u,     .includes = nullptr, .characteristics = s_bas_chrs },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_hid.u,     .includes = nullptr, .characteristics = s_hid_chrs },
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &s_uuid_cfg_svc.u, .includes = nullptr, .characteristics = s_cfg_chrs },
     { 0 }
 };
 
@@ -374,20 +574,26 @@ int gapEventCb(struct ble_gap_event *event, void *)
             if (event->connect.status == 0) {
                 s_conn_handle.store(event->connect.conn_handle);
                 s_hid_adv.store(false);
-                ble_gap_security_initiate(event->connect.conn_handle);
+                if (s_cfg_mux) {
+                    xSemaphoreTake(s_cfg_mux, portMAX_DELAY);
+                    s_ble_rx_buf.clear();
+                    xSemaphoreGive(s_cfg_mux);
+                }
                 BoardHal::instance().haptic(HapticPattern::Success);
-                ESP_LOGI(TAG, "BLE HID client connected (handle=%u)", event->connect.conn_handle);
-            } else if (s_hid_adv.load()) {
+                ESP_LOGI(TAG, "BLE client connected (handle=%u)", event->connect.conn_handle);
+            } else {
                 startHidAdvInternal();
             }
             return 0;
 
         case BLE_GAP_EVENT_DISCONNECT:
             s_conn_handle.store(BLE_HS_CONN_HANDLE_NONE);
-            ESP_LOGI(TAG, "BLE HID client disconnected");
-            if (s_hid_adv.load()) {
-                startHidAdvInternal();
-            }
+            ESP_LOGI(TAG, "BLE client disconnected — resuming ADV");
+            startHidAdvInternal();
+            return 0;
+
+        case BLE_GAP_EVENT_MTU:
+            ESP_LOGI(TAG, "BLE MTU updated: %u", event->mtu.value);
             return 0;
 
         case BLE_GAP_EVENT_ENC_CHANGE:
@@ -427,11 +633,18 @@ void startHidAdvInternal()
 
     ble_gap_adv_set_fields(&fields);
 
+    // Put 128-bit CIPHER Config Service UUID in Scan Response for instant Web Bluetooth discovery
+    struct ble_hs_adv_fields rsp = {};
+    rsp.uuids128 = &s_uuid_cfg_svc;
+    rsp.num_uuids128 = 1;
+    rsp.uuids128_is_complete = 1;
+    ble_gap_adv_rsp_set_fields(&rsp);
+
     struct ble_gap_adv_params adv_params = {};
     adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
     adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
     int rc = ble_gap_adv_start(s_own_addr_type, nullptr, BLE_HS_FOREVER, &adv_params, gapEventCb, nullptr);
-    if (rc == 0) {
+    if (rc == 0 || rc == BLE_HS_EALREADY) {
         s_hid_adv.store(true);
     } else {
         ESP_LOGW(TAG, "ble_gap_adv_start rc=%d", rc);
@@ -443,7 +656,8 @@ void onBleSync()
     ble_hs_util_ensure_addr(0);
     ble_hs_id_infer_auto(0, &s_own_addr_type);
     s_synced.store(true);
-    ESP_LOGI(TAG, "NimBLE synced (addr_type=%u)", s_own_addr_type);
+    ESP_LOGI(TAG, "NimBLE synced (addr_type=%u) -> auto-advertising CIPHER-WATCH", s_own_addr_type);
+    startHidAdvInternal();
 }
 
 void onBleReset(int reason)
@@ -536,7 +750,15 @@ BleRadar &BleRadar::instance()
 esp_err_t BleRadar::init()
 {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (!s_cfg_mux) s_cfg_mux = xSemaphoreCreateMutex();
+    if (!s_ble_cmd_q) s_ble_cmd_q = xQueueCreate(8, sizeof(std::string *));
     if (s_inited.exchange(true)) return ESP_OK;
+
+    if (!s_ble_cfg_task) {
+        xTaskCreatePinnedToCoreWithCaps(
+            bleCfgWorkerTask, "ble_cfg", 5120, nullptr, 3, &s_ble_cfg_task, 0,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
 
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {

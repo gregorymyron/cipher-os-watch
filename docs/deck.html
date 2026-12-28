@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>CIPHER//OS — Bluetooth Companion Deck</title>
+  <style>
+    :root{--bg:#05080f;--card:#0c1320;--bdr:#1d2d44;--cyn:#00f0ff;--grn:#00ff88;--amb:#ffb000;--red:#ff2a55;--pur:#b86bff;--txt:#e8f4ff;--mut:#7f95b0}
+    *{box-sizing:border-box;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+    body{margin:0;background:var(--bg);color:var(--txt);padding:16px;max-width:760px;margin:auto}
+    h1{color:var(--cyn);letter-spacing:2px;font-size:22px;margin:4px 0 6px;display:flex;justify-content:space-between;align-items:center}
+    .badge{font-size:11px;padding:3px 9px;border-radius:99px;border:1px solid var(--amb);color:var(--amb)}
+    .badge.ok{border-color:var(--grn);color:var(--grn)}
+    .sub{color:var(--mut);font-size:12px;margin-bottom:14px;line-height:1.5}
+    .toast{position:sticky;top:8px;z-index:99;display:none;background:#092418;border:1px solid var(--grn);color:var(--grn);padding:10px 14px;border-radius:8px;margin-bottom:10px;font-size:13px;font-weight:700}
+    .toast.err{background:#2d0d16;border-color:var(--red);color:var(--red)}
+    .card{background:var(--card);border:1px solid var(--bdr);border-radius:12px;padding:15px;margin-bottom:14px}
+    .card h2{margin:0 0 10px;font-size:14px;color:var(--cyn);letter-spacing:1px}
+    label{display:block;font-size:11px;color:var(--mut);margin:10px 0 4px;text-transform:uppercase}
+    input,textarea,select{width:100%;background:#070b12;border:1px solid var(--bdr);color:var(--txt);padding:10px;border-radius:7px;font-size:13px}
+    textarea{min-height:84px;resize:vertical}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    @media(max-width:540px){.row{grid-template-columns:1fr}}
+    button{background:linear-gradient(135deg,#00f0ff,#0080ff);color:#000;font-weight:700;border:0;padding:11px 16px;border-radius:8px;cursor:pointer;margin-top:10px;font-size:13px}
+    button.full{width:100%;font-size:15px;padding:14px}
+    button.sec{background:#152233;color:var(--cyn);border:1px solid var(--bdr)}
+    button.grn{background:#0b2b1c;color:var(--grn);border:1px solid var(--grn)}
+    button.warn{background:#2d121a;color:var(--red);border:1px solid var(--red)}
+    .presets{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+    .presets button{margin:0;padding:6px 10px;font-size:11px}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+    .stat{background:#080d15;border:1px solid var(--bdr);padding:10px;border-radius:8px}
+    .stat .k{font-size:10px;color:var(--mut)}.stat .v{font-size:14px;color:var(--grn);margin-top:3px}
+    .ap-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:210px;overflow:auto}
+    .ap-row{display:flex;justify-content:space-between;align-items:center;background:#080d15;border:1px solid var(--bdr);padding:9px 12px;border-radius:8px;cursor:pointer;font-size:13px}
+    .ap-row:hover{border-color:var(--cyn)}
+    .hidden{display:none}
+    a.link{color:var(--cyn);text-decoration:none;font-size:12px}
+  </style>
+</head>
+<body>
+  <h1><span>CIPHER//OS BLE DECK</span><span id="ble_badge" class="badge">DISCONNECTED</span></h1>
+  <div class="sub">
+    Configure your watch directly over <b>Bluetooth</b> from your phone or PC — <b>NO Wi-Fi switching required!</b>
+    &nbsp;|&nbsp; <a class="link" href="./index.html">← Back to Web Flasher</a>
+  </div>
+  <div id="toast" class="toast"></div>
+
+  <div class="card">
+    <button id="btn_connect" class="full" onclick="connectBle()">⚡ CONNECT TO CIPHER-WATCH VIA BLUETOOTH</button>
+    <div id="lan_banner" class="hidden" style="margin-top:10px;padding:10px;background:#081c14;border:1px solid var(--grn);border-radius:8px;font-size:12px">
+      Watch is on your home Wi-Fi! Open full Web Deck (OTA + CSV exports + AI chat): <a id="lan_link" class="link" style="color:var(--grn);font-weight:700" target="_blank"></a>
+    </div>
+  </div>
+
+  <div id="deck_body" class="hidden">
+    <div class="card">
+      <h2>LIVE TELEMETRY (OVER BLUETOOTH)</h2>
+      <div class="grid" id="tele_grid"></div>
+      <div class="presets" style="margin-top:10px">
+        <button class="sec" onclick="sendCmd('GET_TELE')">Refresh Status</button>
+        <button class="sec" onclick="sendCmd('GET_CFG')">Reload Config</button>
+        <button class="warn" onclick="sendCmd('REBOOT')">Reboot Watch</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>1. HOME WI-FI (NO AP SWITCHING!)</h2>
+      <div class="presets">
+        <button class="grn" onclick="scanWifi()">Scan Nearby Wi-Fi on Watch</button>
+      </div>
+      <div id="ap_list" class="ap-list"></div>
+      <div class="row">
+        <div><label>Home Wi-Fi SSID</label><input id="wifi_ssid" placeholder="Select above or type SSID"></div>
+        <div><label>Home Wi-Fi Password</label><input id="wifi_pass" type="password" placeholder="Wi-Fi password"></div>
+      </div>
+      <button onclick="saveWifiOnly()">Connect Watch to This Wi-Fi</button>
+    </div>
+
+    <div class="card">
+      <h2>2. AUTO-UPLOAD INTEL WEBHOOK</h2>
+      <label>Webhook URL (ntfy.sh Phone Push, Discord Webhook, or Custom JSON POST)</label>
+      <input id="webhook_url" placeholder="https://ntfy.sh/my-cipher-watch  or  https://discord.com/api/webhooks/...">
+      <div class="presets">
+        <button class="sec" onclick="wPreset('ntfy')">Generate Free ntfy.sh URL</button>
+        <button class="sec" onclick="wPreset('discord')">Discord Template</button>
+      </div>
+      <label><input type="checkbox" id="auto_upload_intel" style="width:auto"> Auto-Upload Wi-Fi Scans, BLE Trackers &amp; IDS Alerts</label>
+      <div>
+        <button onclick="saveAll()">Save Settings</button>
+        <button class="grn" onclick="sendCmd('TEST_WEBHOOK')">Send Test Push</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>3. GHOST//AI (ZERO HARDCODED GUARDRAILS)</h2>
+      <div class="presets">
+        <button class="sec" onclick="aiPreset('ollama')">Ollama (LAN)</button>
+        <button class="sec" onclick="aiPreset('openrouter')">OpenRouter</button>
+        <button class="sec" onclick="aiPreset('groq')">Groq</button>
+        <button class="sec" onclick="aiPreset('openai')">OpenAI</button>
+      </div>
+      <label>LLM Chat Completions URL</label><input id="llm_url">
+      <div class="row">
+        <div><label>Model</label><input id="llm_model"></div>
+        <div><label>API Key</label><input id="llm_api_key" type="password"></div>
+      </div>
+      <label>Custom System Prompt</label><textarea id="system_prompt"></textarea>
+      <label><input type="checkbox" id="tts_enabled" style="width:auto"> Speak AI Replies on Watch Speaker</label>
+      <button onclick="saveAll()">Save AI Config</button>
+    </div>
+
+    <div class="card">
+      <h2>4. WATCHFACE, THEME &amp; PREFERENCES</h2>
+      <div class="row">
+        <div><label>Watchface</label>
+          <select id="watchface_idx">
+            <option value="0">0 - Cyber HUD + Weather</option>
+            <option value="1">1 - Neon Analog Chronograph</option>
+            <option value="2">2 - Matrix Digital Rain</option>
+            <option value="3">3 - Astronomical Moon Orrery</option>
+          </select>
+        </div>
+        <div><label>Neon Color Theme</label>
+          <select id="theme_idx">
+            <option value="0">Cyber Cyan</option>
+            <option value="1">Matrix Emerald</option>
+            <option value="2">Crimson Ghost</option>
+            <option value="3">Ultraviolet</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div><label>POSIX Timezone</label><input id="timezone"></div>
+        <div><label>Brightness (5-100)</label><input id="brightness" type="number"></div>
+      </div>
+      <div class="row">
+        <div><label>Screen Sleep (sec, 0=never)</label><input id="sleep_timeout_sec" type="number"></div>
+        <div><label>Speaker Volume (0-100)</label><input id="speaker_volume" type="number"></div>
+      </div>
+      <label><input type="checkbox" id="wrist_wake" style="width:auto"> Wrist-Raise Wake</label>
+      <label><input type="checkbox" id="shake_to_ai" style="width:auto"> Double-Shake to Open GHOST AI</label>
+      <label><input type="checkbox" id="weather_fahrenheit" style="width:auto"> Weather in Fahrenheit (&deg;F)</label>
+      <label><input type="checkbox" id="deauth_ids_alert" style="width:auto"> Deauth Flood Haptic Alert</label>
+      <button onclick="saveAll()">Save All Preferences Over Bluetooth</button>
+    </div>
+  </div>
+
+<script>
+const SVC_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RX_UUID  = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const TX_UUID  = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
+const $ = id => document.getElementById(id);
+let bleDev = null, rxChar = null, txChar = null, rxBuf = '', toastTmr = null;
+
+function toast(msg, isErr=false){
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = 'toast' + (isErr ? ' err' : '');
+  el.style.display = 'block';
+  clearTimeout(toastTmr);
+  toastTmr = setTimeout(() => el.style.display = 'none', 4000);
+}
+
+function wPreset(p){
+  if(p==='ntfy') $('webhook_url').value = 'https://ntfy.sh/cipher-watch-' + Math.random().toString(36).slice(2,8);
+  if(p==='discord') $('webhook_url').value = 'https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN';
+}
+function aiPreset(p){
+  if(p==='ollama'){$('llm_url').value='http://192.168.1.100:11434/v1/chat/completions';$('llm_model').value='llama3.1';$('llm_api_key').value='';}
+  if(p==='openrouter'){$('llm_url').value='https://openrouter.ai/api/v1/chat/completions';$('llm_model').value='mistralai/mistral-small-24b-instruct-2501';}
+  if(p==='groq'){$('llm_url').value='https://api.groq.com/openai/v1/chat/completions';$('llm_model').value='llama-3.3-70b-versatile';}
+  if(p==='openai'){$('llm_url').value='https://api.openai.com/v1/chat/completions';$('llm_model').value='gpt-4o-mini';}
+  toast('AI preset filled — tap Save AI Config');
+}
+
+async function connectBle(){
+  if (!navigator.bluetooth) {
+    toast('Web Bluetooth requires Chrome/Edge on Android, Windows, Mac, or Linux (or Bluefy on iOS).', true);
+    return;
+  }
+  try {
+    toast('Scanning for CIPHER-WATCH over Bluetooth...');
+    bleDev = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'CIPHER' }],
+      optionalServices: [SVC_UUID]
+    });
+    bleDev.addEventListener('gattserverdisconnected', () => {
+      $('ble_badge').textContent = 'DISCONNECTED';
+      $('ble_badge').className = 'badge';
+      toast('Bluetooth disconnected', true);
+    });
+    const srv = await bleDev.gatt.connect();
+    const svc = await srv.getPrimaryService(SVC_UUID);
+    rxChar = await svc.getCharacteristic(RX_UUID);
+    txChar = await svc.getCharacteristic(TX_UUID);
+    await txChar.startNotifications();
+    txChar.addEventListener('characteristicvaluechanged', onBleNotify);
+
+    $('ble_badge').textContent = 'BLE CONNECTED';
+    $('ble_badge').className = 'badge ok';
+    $('deck_body').classList.remove('hidden');
+    $('btn_connect').textContent = '✓ CONNECTED TO ' + (bleDev.name || 'CIPHER-WATCH');
+    toast('Connected over Bluetooth! Loading watch settings...');
+    await sendCmd('GET_TELE');
+    setTimeout(() => sendCmd('GET_CFG'), 350);
+  } catch (e) {
+    toast('Bluetooth error: ' + e.message, true);
+  }
+}
+
+async function sendCmd(line){
+  if (!rxChar) { toast('Connect via Bluetooth first!', true); return; }
+  const data = new TextEncoder().encode(line + '\n');
+  const CHUNK = 100;
+  for (let i = 0; i < data.length; i += CHUNK) {
+    const slice = data.slice(i, i + CHUNK);
+    if (rxChar.writeValueWithoutResponse) {
+      await rxChar.writeValueWithoutResponse(slice);
+    } else {
+      await rxChar.writeValue(slice);
+    }
+    await new Promise(r => setTimeout(r, 22));
+  }
+}
+
+function onBleNotify(ev){
+  rxBuf += new TextDecoder().decode(ev.target.value);
+  let idx;
+  while ((idx = rxBuf.indexOf('\n')) !== -1) {
+    const line = rxBuf.slice(0, idx).trim();
+    rxBuf = rxBuf.slice(idx + 1);
+    if (line) handleLine(line);
+  }
+}
+
+function handleLine(line){
+  if (line.startsWith('CFG:')) {
+    try {
+      const c = JSON.parse(line.slice(4));
+      ['wifi_ssid','wifi_pass','llm_url','llm_api_key','llm_model','system_prompt','webhook_url','timezone','brightness','sleep_timeout_sec','speaker_volume','watchface_idx','theme_idx'].forEach(k => {
+        if ($(k) && c[k] !== undefined) $(k).value = c[k];
+      });
+      ['tts_enabled','wrist_wake','shake_to_ai','deauth_ids_alert','auto_upload_intel','weather_fahrenheit'].forEach(k => {
+        if ($(k) && c[k] !== undefined) $(k).checked = !!c[k];
+      });
+      toast('Watch config loaded over Bluetooth!');
+    } catch(e) { toast('Config parse error', true); }
+  } else if (line.startsWith('TELE:')) {
+    try {
+      const t = JSON.parse(line.slice(5));
+      const items = [
+        ['BATTERY', t.batt_pct + '% (' + t.batt_mv + 'mV)'],
+        ['WI-FI', t.sta_connected ? (t.sta_ssid + ' (' + t.sta_ip + ')') : 'NOT JOINED'],
+        ['WEATHER', t.weather || 'OFFLINE'],
+        ['INTEL SYNC', t.intel_logged + ' log / ' + t.intel_up + ' up'],
+        ['STEPS', t.steps],
+        ['UPTIME', t.uptime_s + 's']
+      ];
+      $('tele_grid').innerHTML = items.map(i => `<div class="stat"><div class="k">${i[0]}</div><div class="v">${i[1]}</div></div>`).join('');
+      if (t.sta_connected && t.sta_ip) {
+        $('lan_banner').classList.remove('hidden');
+        $('lan_link').href = 'http://' + t.sta_ip;
+        $('lan_link').textContent = 'http://' + t.sta_ip;
+      }
+    } catch(e) {}
+  } else if (line.startsWith('WIFI:')) {
+    try {
+      const aps = JSON.parse(line.slice(5));
+      $('ap_list').innerHTML = aps.length ? aps.map(a =>
+        `<div class="ap-row" onclick="pickSsid('${a.ssid.replace(/'/g,"\\'")}')"><b>${a.ssid}</b><span style="color:var(--mut)">CH${a.ch} · ${a.rssi} dBm · ${a.auth}</span></div>`
+      ).join('') : '<div style="color:var(--mut);font-size:12px">No networks found.</div>';
+      toast('Found ' + aps.length + ' Wi-Fi networks!');
+    } catch(e) {}
+  } else if (line.startsWith('SAVED:')) {
+    const r = JSON.parse(line.slice(6));
+    toast(r.ok ? (r.wifi_reconnecting ? 'Saved! Watch is joining your Wi-Fi...' : 'Saved to watch over Bluetooth!') : ('Error: ' + r.error), !r.ok);
+    if (r.wifi_reconnecting) setTimeout(() => sendCmd('GET_TELE'), 4500);
+  } else if (line.startsWith('WEBHOOK:')) {
+    const r = JSON.parse(line.slice(8));
+    toast('Webhook Test: ' + r.status, !r.ok);
+  }
+}
+
+function pickSsid(ssid){
+  $('wifi_ssid').value = ssid;
+  $('wifi_pass').focus();
+  toast('Selected ' + ssid + ' — enter password and tap Connect');
+}
+
+async function scanWifi(){
+  toast('Scanning Wi-Fi networks on watch...');
+  await sendCmd('SCAN_WIFI');
+}
+
+async function saveWifiOnly(){
+  const body = { wifi_ssid: $('wifi_ssid').value.trim(), wifi_pass: $('wifi_pass').value };
+  toast('Sending Wi-Fi credentials over Bluetooth...');
+  await sendCmd('SET_CFG:' + JSON.stringify(body));
+}
+
+async function saveAll(){
+  const body = {};
+  ['wifi_ssid','wifi_pass','llm_url','llm_api_key','llm_model','system_prompt','webhook_url','timezone'].forEach(k => { if ($(k)) body[k] = $(k).value; });
+  ['brightness','sleep_timeout_sec','speaker_volume','watchface_idx','theme_idx'].forEach(k => { if ($(k)) body[k] = parseInt($(k).value) || 0; });
+  ['tts_enabled','wrist_wake','shake_to_ai','deauth_ids_alert','auto_upload_intel','weather_fahrenheit'].forEach(k => { if ($(k)) body[k] = $(k).checked; });
+  toast('Syncing settings over Bluetooth...');
+  await sendCmd('SET_CFG:' + JSON.stringify(body));
+}
+</script>
+</body>
+</html>

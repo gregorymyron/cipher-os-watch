@@ -121,18 +121,31 @@ AppScreen buildSettingsApp(lv_obj_t *parent)
     auto cfg = ConfigStore::instance().get();
     auto ws = WifiRecon::instance().getStatus();
 
-    // Web Setup Guide Card
+    // Setup Guide Card (Bluetooth OR On-Watch Wi-Fi — No AP switching needed!)
     lv_obj_t *guide = makeCard(root, SCREEN_W - 24, 144, accentPrimary());
     lv_obj_set_pos(guide, 0, 0);
+    lv_obj_add_flag(guide, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(guide, [](lv_event_t *) {
+        BoardHal::instance().haptic(HapticPattern::Click);
+        UiManager::instance().openApp(AppId::WifiRecon);
+    }, LV_EVENT_CLICKED, nullptr);
     char gbuf[320];
-    std::snprintf(gbuf, sizeof(gbuf),
-                  "WEB COMMAND DECK (SETUP & INTEL)\n"
-                  "1. Join Wi-Fi: %s  Pass: %s\n"
-                  "2. Open http://%s\n"
-                  "3. Set home Wi-Fi, AI model, Webhook\n"
-                  "   Auto-Upload (Discord/ntfy), & OTA!",
-                  cfg.ap_ssid.c_str(), cfg.ap_pass.c_str(),
-                  ws.sta_connected ? ws.sta_ip.c_str() : "192.168.4.1");
+    if (ws.sta_connected) {
+        std::snprintf(gbuf, sizeof(gbuf),
+                      "CONNECTED TO HOME WI-FI!\n"
+                      "Full Web Deck: http://%s\n"
+                      "Bluetooth Setup: ALWAYS READY\n"
+                      "Tap here to switch Wi-Fi networks\n"
+                      "right on the watch!",
+                      ws.sta_ip.c_str());
+    } else {
+        std::snprintf(gbuf, sizeof(gbuf),
+                      "NO WI-FI SWITCH NEEDED!\n"
+                      "1. Configure over BLUETOOTH from\n"
+                      "   Companion Deck ('CIPHER-WATCH')\n"
+                      "2. OR TAP THIS CARD to join Wi-Fi\n"
+                      "   right on the watch keyboard!");
+    }
     lv_obj_t *gl = makeLabel(guide, gbuf, &lv_font_montserrat_14, COL_TEXT);
     lv_obj_set_width(gl, SCREEN_W - 48);
 

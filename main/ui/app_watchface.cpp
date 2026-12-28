@@ -156,8 +156,8 @@ void wfRefresh(lv_timer_t *)
                 lv_label_set_text_fmt(s_net_info, "WEB DECK: http://%s", ws.sta_ip.c_str());
                 lv_obj_set_style_text_color(s_net_info, lv_color_hex(COL_GREEN), LV_PART_MAIN);
             } else {
-                lv_label_set_text_fmt(s_net_info, "AP: %s -> http://192.168.4.1", ws.ap_ssid.c_str());
-                lv_obj_set_style_text_color(s_net_info, lv_color_hex(COL_AMBER), LV_PART_MAIN);
+                lv_label_set_text(s_net_info, "BT SETUP READY  |  Tap WI-FI to Join");
+                lv_obj_set_style_text_color(s_net_info, lv_color_hex(COL_CYAN), LV_PART_MAIN);
             }
         }
     } else if (s_face == 1 && s_hr_line && s_min_line && s_sec_line) {
