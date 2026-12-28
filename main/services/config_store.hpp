@@ -105,6 +105,12 @@ public:
     OsConfig get() const;
     void update(const OsConfig &cfg);
 
+    // Zero-stack-overhead helpers for event handlers & small-stack workers
+    bool hasWifiSsid() const;
+    bool isDeauthIdsAlertEnabled() const;
+    std::string getWifiSignature() const;
+    std::string getWebhookUrl() const;
+
     std::string toJson(bool mask_secrets = false) const;
     bool applyJson(const std::string &json_str);
 

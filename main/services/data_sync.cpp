@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <sys/stat.h>
 
 #include "cJSON.h"
@@ -381,8 +382,8 @@ void DataSync::appendLogFile(const IntelEvent &ev)
 bool DataSync::pushWebhook(const IntelEvent &ev, int &http_code, std::string &err_out)
 {
     http_code = 0;
-    OsConfig cfg = ConfigStore::instance().get();
-    if (cfg.webhook_url.empty()) {
+    std::string url = ConfigStore::instance().getWebhookUrl();
+    if (url.empty()) {
         err_out = "No webhook URL configured";
         return false;
     }
@@ -391,7 +392,6 @@ bool DataSync::pushWebhook(const IntelEvent &ev, int &http_code, std::string &er
         return false;
     }
 
-    const std::string &url = cfg.webhook_url;
     bool is_discord = (url.find("discord.com/api/webhooks") != std::string::npos ||
                        url.find("discordapp.com/api/webhooks") != std::string::npos);
     bool is_ntfy    = (url.find("ntfy.sh/") != std::string::npos);
@@ -639,7 +639,8 @@ void DataSync::runSmartActionNow(int idx)
         xSemaphoreGive(s_mux);
         return;
     }
-    auto cfg = ConfigStore::instance().get();
+    auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
+    const OsConfig &cfg = *cfgp;
     std::string name  = (idx == 1) ? cfg.smart1_name  : cfg.smart2_name;
     std::string url   = (idx == 1) ? cfg.smart1_url   : cfg.smart2_url;
     std::string token = (idx == 1) ? cfg.smart1_token : cfg.smart2_token;
@@ -739,10 +740,10 @@ void DataSync::runSpeedTestNow()
     if (cli) {
         if (esp_http_client_open(cli, 0) == ESP_OK) {
             esp_http_client_fetch_headers(cli);
-            char chunk[1024];
+            auto chunk = std::make_unique<char[]>(1024);
             int64_t t0 = esp_timer_get_time();
             int rd = 0;
-            while ((rd = esp_http_client_read(cli, chunk, sizeof(chunk))) > 0) {
+            while ((rd = esp_http_client_read(cli, chunk.get(), 1024)) > 0) {
                 total_rx += static_cast<size_t>(rd);
             }
             dt_us = esp_timer_get_time() - t0;
@@ -771,28 +772,28 @@ void DataSync::runSpeedTestNow()
 
 void DataSync::workerLoop()
 {
-    QueuedEvent q = {};
-    QueuedAiLog aq = {};
+    auto qp = std::make_unique<QueuedEvent>();
+    auto aqp = std::make_unique<QueuedAiLog>();
     while (true) {
         // Drain any safe AI chat SPIFFS log writes first
-        while (s_ai_q && xQueueReceive(s_ai_q, &aq, 0) == pdTRUE) {
-            appendAiLogFile(aq.role, aq.content);
+        while (s_ai_q && xQueueReceive(s_ai_q, aqp.get(), 0) == pdTRUE) {
+            appendAiLogFile(aqp->role, aqp->content);
         }
 
-        if (xQueueReceive(s_ev_q, &q, pdMS_TO_TICKS(500)) == pdTRUE) {
+        if (xQueueReceive(s_ev_q, qp.get(), pdMS_TO_TICKS(500)) == pdTRUE) {
             IntelEvent ev;
-            ev.ts = q.ts;
-            ev.type = q.type;
-            ev.title = q.title;
-            ev.summary = q.summary;
+            ev.ts = qp->ts;
+            ev.type = qp->type;
+            ev.title = qp->title;
+            ev.summary = qp->summary;
             ev.uploaded = false;
 
             // 1. Always log persistently to SPIFFS/SD
             appendLogFile(ev);
 
             // 2. Auto-upload if webhook configured & Wi-Fi STA online
-            OsConfig cfg = ConfigStore::instance().get();
-            if (cfg.auto_upload_intel && !cfg.webhook_url.empty() &&
+            auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
+            if (cfgp->auto_upload_intel && !cfgp->webhook_url.empty() &&
                 WifiRecon::instance().getStatus().sta_connected) {
                 int code = 0;
                 std::string err;

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <memory>
 
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -105,8 +106,7 @@ void wifiEventHandler(void *, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT) {
         if (id == WIFI_EVENT_STA_START) {
-            OsConfig cfg = ConfigStore::instance().get();
-            if (!cfg.wifi_ssid.empty()) {
+            if (ConfigStore::instance().hasWifiSsid()) {
                 esp_wifi_connect();
             }
         } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -115,11 +115,8 @@ void wifiEventHandler(void *, esp_event_base_t base, int32_t id, void *data)
             s_status.sta_ip.clear();
             s_status.sta_rssi = 0;
             xSemaphoreGive(s_mux);
-            if (!s_sniffer_active.load()) {
-                OsConfig cfg = ConfigStore::instance().get();
-                if (!cfg.wifi_ssid.empty()) {
-                    esp_wifi_connect();
-                }
+            if (!s_sniffer_active.load() && ConfigStore::instance().hasWifiSsid()) {
+                esp_wifi_connect();
             }
         } else if (id == WIFI_EVENT_AP_START) {
             xSemaphoreTake(s_mux, portMAX_DELAY);
@@ -252,24 +249,30 @@ esp_err_t WifiRecon::init()
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     if (s_status.initialized) return ESP_OK;
 
-    ESP_ERROR_CHECK(esp_netif_init());
-    esp_err_t ev_err = esp_event_loop_create_default();
-    if (ev_err != ESP_OK && ev_err != ESP_ERR_INVALID_STATE) {
-        return ev_err;
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "esp_netif_init failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "esp_event_loop_create_default failed: %s", esp_err_to_name(err));
+        return err;
     }
 
     s_sta_netif = esp_netif_create_default_wifi_sta();
     s_ap_netif  = esp_netif_create_default_wifi_ap();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    err = esp_wifi_init(&cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_init failed: %s", esp_err_to_name(err));
+        return err;
+    }
 
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, &wifiEventHandler, nullptr, nullptr));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, &wifiEventHandler, nullptr, nullptr));
-
-    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+    esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifiEventHandler, nullptr, nullptr);
+    esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifiEventHandler, nullptr, nullptr);
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);
 
     xSemaphoreTake(s_mux, portMAX_DELAY);
     s_status.initialized = true;
@@ -288,7 +291,8 @@ esp_err_t WifiRecon::applyConfig()
         esp_wifi_scan_stop();
     }
 
-    OsConfig cfg = ConfigStore::instance().get();
+    auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
+    const OsConfig &cfg = *cfgp;
 
     wifi_mode_t mode = cfg.ap_always_on ? WIFI_MODE_APSTA : WIFI_MODE_STA;
     if (cfg.wifi_ssid.empty()) {
@@ -308,19 +312,20 @@ esp_err_t WifiRecon::applyConfig()
     if (mode == WIFI_MODE_APSTA || mode == WIFI_MODE_AP) {
         std::string ap_ssid = cfg.ap_ssid.empty() ? "CIPHER-WATCH" : cfg.ap_ssid;
         if (!s_wifi_started || ap_ssid != s_applied_ap_ssid || cfg.ap_pass != s_applied_ap_pass) {
-            wifi_config_t ap_cfg = {};
-            strlcpy(reinterpret_cast<char *>(ap_cfg.ap.ssid), ap_ssid.c_str(), sizeof(ap_cfg.ap.ssid));
-            ap_cfg.ap.ssid_len = static_cast<uint8_t>(std::min<size_t>(ap_ssid.size(), 32));
+            auto ap_cfg = std::make_unique<wifi_config_t>();
+            std::memset(ap_cfg.get(), 0, sizeof(wifi_config_t));
+            strlcpy(reinterpret_cast<char *>(ap_cfg->ap.ssid), ap_ssid.c_str(), sizeof(ap_cfg->ap.ssid));
+            ap_cfg->ap.ssid_len = static_cast<uint8_t>(std::min<size_t>(ap_ssid.size(), 32));
             if (cfg.ap_pass.size() >= 8) {
-                strlcpy(reinterpret_cast<char *>(ap_cfg.ap.password), cfg.ap_pass.c_str(), sizeof(ap_cfg.ap.password));
-                ap_cfg.ap.authmode = WIFI_AUTH_WPA2_PSK;
+                strlcpy(reinterpret_cast<char *>(ap_cfg->ap.password), cfg.ap_pass.c_str(), sizeof(ap_cfg->ap.password));
+                ap_cfg->ap.authmode = WIFI_AUTH_WPA2_PSK;
             } else {
-                ap_cfg.ap.password[0] = '\0';
-                ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+                ap_cfg->ap.password[0] = '\0';
+                ap_cfg->ap.authmode = WIFI_AUTH_OPEN;
             }
-            ap_cfg.ap.channel = 6;
-            ap_cfg.ap.max_connection = 4;
-            err = esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+            ap_cfg->ap.channel = 6;
+            ap_cfg->ap.max_connection = 4;
+            err = esp_wifi_set_config(WIFI_IF_AP, ap_cfg.get());
             if (err != ESP_OK) {
                 ESP_LOGW(TAG, "esp_wifi_set_config(AP) failed: %s", esp_err_to_name(err));
             } else {
@@ -335,11 +340,12 @@ esp_err_t WifiRecon::applyConfig()
 
     if (!cfg.wifi_ssid.empty()) {
         esp_wifi_disconnect();
-        wifi_config_t sta_cfg = {};
-        strlcpy(reinterpret_cast<char *>(sta_cfg.sta.ssid), cfg.wifi_ssid.c_str(), sizeof(sta_cfg.sta.ssid));
-        strlcpy(reinterpret_cast<char *>(sta_cfg.sta.password), cfg.wifi_pass.c_str(), sizeof(sta_cfg.sta.password));
-        sta_cfg.sta.threshold.authmode = cfg.wifi_pass.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA_PSK;
-        err = esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
+        auto sta_cfg = std::make_unique<wifi_config_t>();
+        std::memset(sta_cfg.get(), 0, sizeof(wifi_config_t));
+        strlcpy(reinterpret_cast<char *>(sta_cfg->sta.ssid), cfg.wifi_ssid.c_str(), sizeof(sta_cfg->sta.ssid));
+        strlcpy(reinterpret_cast<char *>(sta_cfg->sta.password), cfg.wifi_pass.c_str(), sizeof(sta_cfg->sta.password));
+        sta_cfg->sta.threshold.authmode = cfg.wifi_pass.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA_PSK;
+        err = esp_wifi_set_config(WIFI_IF_STA, sta_cfg.get());
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "esp_wifi_set_config(STA) failed: %s", esp_err_to_name(err));
         } else {
@@ -383,7 +389,7 @@ void WifiRecon::applyConfigAsync()
                 static_cast<WifiRecon *>(arg)->applyConfig();
                 vTaskDelete(nullptr);
             },
-            "wifi_apply", 4096, this, 4, nullptr, 0,
+            "wifi_apply", 5120, this, 4, nullptr, 0,
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
         s_apply_pending.store(false);
     }
@@ -391,19 +397,19 @@ void WifiRecon::applyConfigAsync()
 
 esp_err_t WifiRecon::connectSta(const std::string &ssid, const std::string &pass)
 {
-    OsConfig cfg = ConfigStore::instance().get();
-    cfg.wifi_ssid = ssid;
-    cfg.wifi_pass = pass;
-    ConfigStore::instance().update(cfg);
+    auto cfg = std::make_unique<OsConfig>(ConfigStore::instance().get());
+    cfg->wifi_ssid = ssid;
+    cfg->wifi_pass = pass;
+    ConfigStore::instance().update(*cfg);
     applyConfigAsync();
     return ESP_OK;
 }
 
 esp_err_t WifiRecon::setApEnabled(bool enable)
 {
-    OsConfig cfg = ConfigStore::instance().get();
-    cfg.ap_always_on = enable;
-    ConfigStore::instance().update(cfg);
+    auto cfg = std::make_unique<OsConfig>(ConfigStore::instance().get());
+    cfg->ap_always_on = enable;
+    ConfigStore::instance().update(*cfg);
     applyConfigAsync();
     return ESP_OK;
 }
@@ -644,7 +650,7 @@ void WifiRecon::snifferWriterLoop()
             if (dw >= 5) {
                 s_deauth_alert.store(true);
                 DataSync::instance().recordDeauthAlert(dw, s_sniffer_ch.load());
-                if (ConfigStore::instance().get().deauth_ids_alert) {
+                if (ConfigStore::instance().isDeauthIdsAlertEnabled()) {
                     BoardHal::instance().haptic(HapticPattern::Alert);
                 }
             } else {

@@ -46,7 +46,7 @@ void showSplash(lv_display_t *disp)
     lv_obj_t *brand = cipher::ui::makeLabel(s_splash, "CIPHER//OS", &lv_font_montserrat_36, cipher::ui::COL_CYAN);
     lv_obj_align(brand, LV_ALIGN_CENTER, 0, -90);
 
-    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK WATCH  v2.3.1",
+    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK WATCH  v2.3.2",
                                           &lv_font_montserrat_14, cipher::ui::COL_GREEN);
     lv_obj_align(sub, LV_ALIGN_CENTER, 0, -44);
 
@@ -140,15 +140,15 @@ extern "C" void app_main(void)
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
              static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 
-    // Initialize BLE controller BEFORE Wi-Fi so BT gets a contiguous internal DRAM block
+    // Initialize BLE & Wi-Fi BEFORE background workers so radios get contiguous internal DRAM
     setSplashProgress("STARTING BLE RADAR + HID DECK...", 66);
     cipher::BleRadar::instance().init();
 
-    setSplashProgress("STARTING INTEL + WEATHER SYNC...", 72);
-    cipher::DataSync::instance().init();
-
-    setSplashProgress("STARTING WI-FI RECON + AP...", 78);
+    setSplashProgress("STARTING WI-FI RECON + AP...", 74);
     cipher::WifiRecon::instance().init();
+
+    setSplashProgress("STARTING INTEL + WEATHER SYNC...", 80);
+    cipher::DataSync::instance().init();
 
     setSplashProgress("LAUNCHING WEB COMMAND DECK...", 86);
     cipher::WebPortal::instance().start();

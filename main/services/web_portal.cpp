@@ -70,7 +70,7 @@ th{color:var(--cyn);font-size:11px}
 .tag.up{color:var(--grn);border-color:var(--grn)}
 .tag.loc{color:var(--amb);border-color:var(--amb)}
 </style></head><body>
-<h1><span>CIPHER//OS v2.3.1</span><span class="badge" id="hdr">ONLINE</span></h1>
+<h1><span>CIPHER//OS v2.3.2</span><span class="badge" id="hdr">ONLINE</span></h1>
 <div id="toast" class="toast"></div>
 <div class="tabs">
   <div class="tab active" onclick="showTab('tele',this)">TELEMETRY</div>
@@ -382,21 +382,17 @@ esp_err_t handleGetConfig(httpd_req_t *req)
 esp_err_t handlePostConfig(httpd_req_t *req)
 {
     std::string body = readReqBody(req, 32768);
-    OsConfig before = ConfigStore::instance().get();
+    std::string before_sig = ConfigStore::instance().getWifiSignature();
     if (!ConfigStore::instance().applyJson(body)) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
         return ESP_FAIL;
     }
-    OsConfig after = ConfigStore::instance().get();
+    std::string after_sig = ConfigStore::instance().getWifiSignature();
 
     // Non-blocking internal-RAM NVS persist (never panics!)
     ConfigStore::instance().save();
 
-    bool wifi_changed = (before.wifi_ssid != after.wifi_ssid ||
-                         before.wifi_pass != after.wifi_pass ||
-                         before.ap_ssid != after.ap_ssid ||
-                         before.ap_pass != after.ap_pass ||
-                         before.ap_always_on != after.ap_always_on);
+    bool wifi_changed = (before_sig != after_sig);
 
     // Send HTTP 200 BEFORE reconnecting Wi-Fi asynchronously!
     httpd_resp_set_type(req, "application/json");

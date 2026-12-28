@@ -162,15 +162,11 @@ void bleCfgWorkerTask(void *)
                 }
             } else if (cmd.rfind("SET_CFG:", 0) == 0) {
                 std::string json = cmd.substr(8);
-                OsConfig before = ConfigStore::instance().get();
+                std::string before_sig = ConfigStore::instance().getWifiSignature();
                 if (ConfigStore::instance().applyJson(json)) {
-                    OsConfig after = ConfigStore::instance().get();
+                    std::string after_sig = ConfigStore::instance().getWifiSignature();
                     ConfigStore::instance().save();
-                    bool wifi_changed = (before.wifi_ssid != after.wifi_ssid ||
-                                         before.wifi_pass != after.wifi_pass ||
-                                         before.ap_ssid != after.ap_ssid ||
-                                         before.ap_pass != after.ap_pass ||
-                                         before.ap_always_on != after.ap_always_on);
+                    bool wifi_changed = (before_sig != after_sig);
                     if (wifi_changed) {
                         WifiRecon::instance().applyConfigAsync();
                     }

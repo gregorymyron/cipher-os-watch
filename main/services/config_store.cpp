@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 
 #include "cJSON.h"
 #include "esp_heap_caps.h"
@@ -98,10 +99,10 @@ esp_err_t ConfigStore::load()
     if (!s_save_sem) s_save_sem = xSemaphoreCreateBinary();
 
     // Dedicated INTERNAL-RAM stack task for ALL NVS/SPI-flash writes!
-    // Prevents ESP-IDF cache-disable panic when save() is called from PSRAM-stacked LVGL or httpd tasks.
+    // 6144B internal stack + heap-allocated OsConfig prevents stack overflow & cache panics.
     if (!s_saver_task) {
         xTaskCreatePinnedToCoreWithCaps(
-            saverTaskEntry, "nvs_saver", 4096, this, 4, &s_saver_task, 0,
+            saverTaskEntry, "nvs_saver", 6144, this, 4, &s_saver_task, 0,
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
 
@@ -144,9 +145,7 @@ esp_err_t ConfigStore::load()
         }
     }
 
-    // Auto-migrate legacy defaults:
-    // 1. Keyless OpenAI URL -> zero-key Pollinations
-    // 2. Legacy v1.0 NVS shake_to_ai=true -> OFF (prevents phantom jumps into GHOST AI)
+    // Auto-migrate legacy defaults synchronously BEFORE BLE/Wi-Fi radios start
     {
         bool migrated = false;
         xSemaphoreTake(s_mux, portMAX_DELAY);
@@ -165,7 +164,7 @@ esp_err_t ConfigStore::load()
         }
         xSemaphoreGive(s_mux);
         if (migrated && loaded_nvs) {
-            save();
+            commitToFlashNow();
         }
     }
 
@@ -228,16 +227,16 @@ esp_err_t ConfigStore::save()
 
 void ConfigStore::applyRuntimeSettings()
 {
-    OsConfig c = get();
-    setenv("TZ", c.timezone.c_str(), 1);
+    auto c = std::make_unique<OsConfig>(get());
+    setenv("TZ", c->timezone.c_str(), 1);
     tzset();
 
     auto &hal = BoardHal::instance();
-    hal.setBrightness(c.brightness);
-    hal.setSleepTimeoutSec(c.sleep_timeout_sec);
-    hal.setWristWakeEnabled(c.wrist_wake);
-    hal.setDoubleShakeEnabled(c.shake_to_ai);
-    hal.setImuCalibrationOffsets(c.imu_pitch_offset, c.imu_roll_offset);
+    hal.setBrightness(c->brightness);
+    hal.setSleepTimeoutSec(c->sleep_timeout_sec);
+    hal.setWristWakeEnabled(c->wrist_wake);
+    hal.setDoubleShakeEnabled(c->shake_to_ai);
+    hal.setImuCalibrationOffsets(c->imu_pitch_offset, c->imu_roll_offset);
 }
 
 OsConfig ConfigStore::get() const
@@ -256,9 +255,48 @@ void ConfigStore::update(const OsConfig &cfg)
     save();
 }
 
+bool ConfigStore::hasWifiSsid() const
+{
+    if (!s_mux) return false;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    bool res = !s_cfg.wifi_ssid.empty();
+    xSemaphoreGive(s_mux);
+    return res;
+}
+
+bool ConfigStore::isDeauthIdsAlertEnabled() const
+{
+    if (!s_mux) return false;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    bool res = s_cfg.deauth_ids_alert;
+    xSemaphoreGive(s_mux);
+    return res;
+}
+
+std::string ConfigStore::getWifiSignature() const
+{
+    if (!s_mux) return {};
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    std::string sig = s_cfg.wifi_ssid + "\x1f" + s_cfg.wifi_pass + "\x1f" +
+                      s_cfg.ap_ssid + "\x1f" + s_cfg.ap_pass + "\x1f" +
+                      (s_cfg.ap_always_on ? "1" : "0");
+    xSemaphoreGive(s_mux);
+    return sig;
+}
+
+std::string ConfigStore::getWebhookUrl() const
+{
+    if (!s_mux) return {};
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    std::string u = s_cfg.webhook_url;
+    xSemaphoreGive(s_mux);
+    return u;
+}
+
 std::string ConfigStore::toJson(bool mask_secrets) const
 {
-    OsConfig c = get();
+    auto cp = std::make_unique<OsConfig>(get());
+    const OsConfig &c = *cp;
     cJSON *root = cJSON_CreateObject();
     cJSON_AddNumberToObject(root, "cfg_ver", c.cfg_ver);
     cJSON_AddStringToObject(root, "wifi_ssid", c.wifi_ssid.c_str());
