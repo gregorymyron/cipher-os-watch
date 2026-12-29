@@ -1,9 +1,11 @@
 #include "services/ai_agent.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <memory>
 
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
@@ -12,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
@@ -30,6 +33,8 @@ constexpr char TAG[] = "GHOST_AI";
 constexpr size_t MAX_HISTORY_TURNS = 10;
 
 SemaphoreHandle_t s_mux = nullptr;
+QueueHandle_t s_job_q = nullptr;
+TaskHandle_t s_ai_task = nullptr;
 AiStatus s_status = {};
 std::vector<ChatMessage> s_history;
 std::atomic<bool> s_busy{false};
@@ -61,68 +66,72 @@ bool isHttpsUrl(const std::string &url)
 struct AsyncJob {
     bool is_voice = false;
     std::string text;
+    SemaphoreHandle_t done_sem = nullptr;
+    std::string *out_reply = nullptr;
+    std::string *out_err = nullptr;
 };
 
-void aiWorkerTask(void *arg)
+void aiWorkerLoop(void *)
 {
-    auto *job = static_cast<AsyncJob *>(arg);
     auto &ai = AiAgent::instance();
-
-    std::string err;
-    std::string prompt = job->text;
-
-    if (job->is_voice) {
-        auto wav = AudioEngine::instance().stopVoiceCaptureAsWav();
-        if (wav.empty()) {
-            std::string aerr = AudioEngine::instance().getLastError();
-            xSemaphoreTake(s_mux, portMAX_DELAY);
-            s_status.state = AiState::Error;
-            s_status.status_text = aerr.empty() ? "AUDIO TOO SHORT" : "MIC ERROR";
-            s_status.last_error = aerr.empty()
-                ? "Speak for at least 1 second before tapping STOP."
-                : aerr;
-            xSemaphoreGive(s_mux);
-            delete job;
-            s_busy.store(false);
-            vTaskDeleteWithCaps(nullptr);
-            return;
-        }
-        // Check upfront if STT API key is missing so user gets clear feedback + recorded duration
-        auto cfg = ConfigStore::instance().get();
-        std::string stt_key = cfg.stt_api_key.empty() ? cfg.llm_api_key : cfg.stt_api_key;
-        bool needs_key = (cfg.stt_url.find("openai.com") != std::string::npos ||
-                          cfg.stt_url.find("groq.com") != std::string::npos);
-        if (needs_key && stt_key.empty()) {
-            float secs = static_cast<float>(wav.size() > 44 ? (wav.size() - 44) : 0) / 32000.0f;
-            char msg[220];
-            std::snprintf(msg, sizeof(msg),
-                          "Mic captured %.1fs OK! Voice-to-Text needs a FREE Groq key (console.groq.com) in Companion Deck — or tap [Type] to chat FREE right now!",
-                          secs);
-            xSemaphoreTake(s_mux, portMAX_DELAY);
-            s_status.state = AiState::Error;
-            s_status.status_text = "MIC OK - NEED STT KEY";
-            s_status.last_error = msg;
-            xSemaphoreGive(s_mux);
-            delete job;
-            s_busy.store(false);
-            vTaskDeleteWithCaps(nullptr);
-            return;
+    AsyncJob *job = nullptr;
+    while (true) {
+        if (xQueueReceive(s_job_q, &job, portMAX_DELAY) != pdTRUE || !job) {
+            continue;
         }
 
-        s_pending_wav = std::move(wav);
-        xSemaphoreTake(s_mux, portMAX_DELAY);
-        s_status.state = AiState::Transcribing;
-        s_status.status_text = "TRANSCRIBING...";
-        xSemaphoreGive(s_mux);
+        std::string err;
+        std::string reply;
+        std::string prompt = job->text;
 
-        ai.querySync("__VOICE_WAV_INTERNAL__", &err);
-    } else {
-        ai.querySync(prompt, &err);
+        if (job->is_voice) {
+            auto wav = AudioEngine::instance().stopVoiceCaptureAsWav();
+            if (wav.empty()) {
+                std::string aerr = AudioEngine::instance().getLastError();
+                xSemaphoreTake(s_mux, portMAX_DELAY);
+                s_status.state = AiState::Error;
+                s_status.status_text = aerr.empty() ? "AUDIO TOO SHORT" : "MIC ERROR";
+                s_status.last_error = aerr.empty()
+                    ? "Speak for at least 1 second before tapping STOP."
+                    : aerr;
+                xSemaphoreGive(s_mux);
+            } else {
+                auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
+                std::string stt_key = cfgp->stt_api_key.empty() ? cfgp->llm_api_key : cfgp->stt_api_key;
+                bool needs_key = (cfgp->stt_url.find("openai.com") != std::string::npos ||
+                                  cfgp->stt_url.find("groq.com") != std::string::npos);
+                if (needs_key && stt_key.empty()) {
+                    float secs = static_cast<float>(wav.size() > 44 ? (wav.size() - 44) : 0) / 32000.0f;
+                    char msg[220];
+                    std::snprintf(msg, sizeof(msg),
+                                  "Mic captured %.1fs OK! Voice-to-Text needs a FREE Groq key (console.groq.com) in Web/BLE Deck — or tap [Type] to chat FREE right now!",
+                                  secs);
+                    xSemaphoreTake(s_mux, portMAX_DELAY);
+                    s_status.state = AiState::Error;
+                    s_status.status_text = "MIC OK - NEED STT KEY";
+                    s_status.last_error = msg;
+                    xSemaphoreGive(s_mux);
+                } else {
+                    s_pending_wav = std::move(wav);
+                    xSemaphoreTake(s_mux, portMAX_DELAY);
+                    s_status.state = AiState::Transcribing;
+                    s_status.status_text = "TRANSCRIBING...";
+                    xSemaphoreGive(s_mux);
+                    reply = ai.querySync("__VOICE_WAV_INTERNAL__", &err);
+                }
+            }
+        } else {
+            reply = ai.querySync(prompt, &err);
+        }
+
+        if (job->out_reply) *job->out_reply = std::move(reply);
+        if (job->out_err) *job->out_err = std::move(err);
+        SemaphoreHandle_t sem = job->done_sem;
+        delete job;
+        job = nullptr;
+        s_busy.store(false);
+        if (sem) xSemaphoreGive(sem);
     }
-
-    delete job;
-    s_busy.store(false);
-    vTaskDeleteWithCaps(nullptr);
 }
 
 } // namespace
@@ -136,6 +145,13 @@ AiAgent &AiAgent::instance()
 esp_err_t AiAgent::init()
 {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (!s_job_q) s_job_q = xQueueCreate(3, sizeof(AsyncJob *));
+    if (!s_ai_task) {
+        // Persistent 16KB PSRAM stack worker (never exits -> zero vTaskDeleteWithCaps abort!)
+        xTaskCreatePinnedToCoreWithCaps(
+            aiWorkerLoop, "ghost_ai", 16384, nullptr, 3, &s_ai_task, 0,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     return ESP_OK;
 }
 
@@ -191,11 +207,28 @@ void AiAgent::appendHistory(const std::string &role, const std::string &content)
     DataSync::instance().logAiTurn(role, content);
 }
 
-std::string AiAgent::buildSystemPrompt() const
+std::string AiAgent::buildSystemPrompt(const std::string &user_text) const
 {
-    OsConfig cfg = ConfigStore::instance().get();
-    std::string sp = cfg.system_prompt;
-    if (!cfg.inject_telemetry) return sp;
+    auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
+    std::string sp = cfgp->system_prompt;
+    sp += " Reply directly to what the user asks in 1-3 short plain sentences. "
+          "NEVER invent fitness, running, heart-rate, calorie, or GPS numbers (this hardware has no heart-rate or GPS sensor).";
+    if (!cfgp->inject_telemetry) return sp;
+
+    // Only attach live hardware telemetry if the user actually asks about the watch/sensors/RF/status
+    std::string low = user_text;
+    for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    bool wants_tele =
+        low.find("status") != std::string::npos || low.find("brief") != std::string::npos ||
+        low.find("watch") != std::string::npos  || low.find("batt") != std::string::npos ||
+        low.find("temp") != std::string::npos   || low.find("wifi") != std::string::npos ||
+        low.find("wi-fi") != std::string::npos  || low.find("ble") != std::string::npos ||
+        low.find("blue") != std::string::npos   || low.find("radar") != std::string::npos ||
+        low.find("phone") != std::string::npos  || low.find("rf") != std::string::npos ||
+        low.find("intel") != std::string::npos  || low.find("weather") != std::string::npos ||
+        low.find("btc") != std::string::npos    || low.find("crypto") != std::string::npos ||
+        low.find("step") != std::string::npos   || low.find("time") != std::string::npos;
+    if (!wants_tele) return sp;
 
     PowerTelemetry p = BoardHal::instance().getPower();
     ImuTelemetry im = BoardHal::instance().getImu();
@@ -205,11 +238,11 @@ std::string AiAgent::buildSystemPrompt() const
 
     char tele[512];
     std::snprintf(tele, sizeof(tele),
-                  "\n[LIVE WATCH TELEMETRY] Time=%04d-%02d-%02d %02d:%02d:%02d | "
-                  "Batt=%d%%(%umV,%s,%.1fC) | Steps=%lu | Pitch=%.0f Roll=%.0f | %s | %s | %s",
+                  "\n[REAL WATCH TELEMETRY] Time=%04d-%02d-%02d %02d:%02d:%02d | "
+                  "Batt=%d%%(%umV,%s,%.1fC) | Steps=%lu | %s | %s | %s",
                   t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec,
                   p.battery_percent, p.battery_mv, p.charge_state, p.die_temp_c,
-                  static_cast<unsigned long>(im.steps), im.pitch, im.roll,
+                  static_cast<unsigned long>(im.steps),
                   WifiRecon::instance().getTelemetrySummary().c_str(),
                   BleRadar::instance().getTelemetrySummary().c_str(),
                   DataSync::instance().getIntelSummaryForAi().c_str());
@@ -219,7 +252,8 @@ std::string AiAgent::buildSystemPrompt() const
 
 std::string AiAgent::transcribeWav(const std::vector<uint8_t> &wav, std::string &err_out)
 {
-    OsConfig cfg = ConfigStore::instance().get();
+    auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
+    const OsConfig &cfg = *cfgp;
     if (cfg.stt_url.empty()) {
         err_out = "STT URL not configured";
         return {};
@@ -307,7 +341,8 @@ std::string AiAgent::transcribeWav(const std::vector<uint8_t> &wav, std::string 
 
 std::string AiAgent::chatCompletion(const std::string &user_text, std::string &err_out)
 {
-    OsConfig cfg = ConfigStore::instance().get();
+    auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
+    const OsConfig &cfg = *cfgp;
     if (cfg.llm_url.empty()) {
         err_out = "Set LLM URL in Web Portal (192.168.4.1)";
         return {};
@@ -320,7 +355,7 @@ std::string AiAgent::chatCompletion(const std::string &user_text, std::string &e
 
     cJSON *msgs = cJSON_AddArrayToObject(root, "messages");
     {
-        std::string sp = buildSystemPrompt();
+        std::string sp = buildSystemPrompt(user_text);
         cJSON *m = cJSON_CreateObject();
         cJSON_AddStringToObject(m, "role", "system");
         cJSON_AddStringToObject(m, "content", sp.c_str());
@@ -475,6 +510,36 @@ void AiAgent::speakReplyIfEnabled(const std::string &reply_text)
 
 std::string AiAgent::querySync(const std::string &prompt, std::string *err_out)
 {
+    // If already executing on the 16KB PSRAM ghost_ai worker, run directly; otherwise proxy safely!
+    if (xTaskGetCurrentTaskHandle() == s_ai_task || !s_ai_task || !s_job_q) {
+        return querySyncInternal(prompt, err_out);
+    }
+    if (s_busy.exchange(true)) {
+        if (err_out) *err_out = "GHOST AI is busy — try again in a moment.";
+        return {};
+    }
+    SemaphoreHandle_t done = xSemaphoreCreateBinary();
+    std::string reply;
+    std::string err;
+    auto *job = new AsyncJob{false, prompt, done, &reply, &err};
+    if (xQueueSend(s_job_q, &job, pdMS_TO_TICKS(100)) != pdTRUE) {
+        delete job;
+        vSemaphoreDelete(done);
+        s_busy.store(false);
+        if (err_out) *err_out = "GHOST queue full";
+        return {};
+    }
+    if (xSemaphoreTake(done, pdMS_TO_TICKS(45000)) != pdTRUE) {
+        if (err_out) *err_out = "GHOST timed out";
+    } else if (err_out) {
+        *err_out = err;
+    }
+    vSemaphoreDelete(done);
+    return reply;
+}
+
+std::string AiAgent::querySyncInternal(const std::string &prompt, std::string *err_out)
+{
     std::string actual_prompt = prompt;
     std::string err;
 
@@ -541,14 +606,13 @@ std::string AiAgent::querySync(const std::string &prompt, std::string *err_out)
 
 esp_err_t AiAgent::sendTextAsync(const std::string &prompt)
 {
-    if (prompt.empty() || s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
+    if (prompt.empty() || !s_job_q || s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
     setState(AiState::Thinking, "GHOST THINKING...");
-    auto *job = new AsyncJob{false, prompt};
-    if (xTaskCreatePinnedToCoreWithCaps(aiWorkerTask, "ghost_ai", 12288, job, 3, nullptr, 0,
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    auto *job = new AsyncJob{false, prompt, nullptr, nullptr, nullptr};
+    if (xQueueSend(s_job_q, &job, 0) != pdTRUE) {
         delete job;
         s_busy.store(false);
-        setState(AiState::Error, "TASK ALLOC ERR");
+        setState(AiState::Error, "GHOST QUEUE FULL");
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -577,15 +641,14 @@ esp_err_t AiAgent::stopVoiceAndQueryAsync()
         // Ignore accidental capacitive touch bounce right after starting recording
         return ESP_ERR_INVALID_ARG;
     }
-    if (s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
+    if (!s_job_q || s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
     setState(AiState::Transcribing, "PROCESSING AUDIO...");
-    auto *job = new AsyncJob{true, ""};
-    if (xTaskCreatePinnedToCoreWithCaps(aiWorkerTask, "ghost_voice", 12288, job, 3, nullptr, 0,
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    auto *job = new AsyncJob{true, "", nullptr, nullptr, nullptr};
+    if (xQueueSend(s_job_q, &job, 0) != pdTRUE) {
         delete job;
         (void)AudioEngine::instance().stopVoiceCaptureAsWav();
         s_busy.store(false);
-        setState(AiState::Error, "TASK ALLOC ERR");
+        setState(AiState::Error, "GHOST QUEUE FULL");
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;

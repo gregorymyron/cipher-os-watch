@@ -107,9 +107,13 @@ std::atomic<bool> s_ready{false};
 std::atomic<int> s_volume{80};
 std::atomic<CaptureMode> s_mode{CaptureMode::None};
 std::atomic<bool> s_stop_req{false};
+std::atomic<bool> s_cap_active{false};
 std::atomic<TaskHandle_t> s_worker{nullptr};
 std::atomic<uint32_t> s_rec_ms{0};
 std::atomic<float> s_mic_level{0.0f};
+
+SemaphoreHandle_t s_cap_start_sem = nullptr;
+TaskHandle_t s_cap_task = nullptr;
 
 SpectrumSnapshot s_spec = {};
 std::string s_rec_path;
@@ -125,9 +129,25 @@ struct BeepCmd {
 QueueHandle_t s_beep_q = nullptr;
 TaskHandle_t s_beep_task = nullptr;
 
-void captureTaskEntry(void *arg)
+void capturePersistentEntry(void *arg)
 {
+    auto *eng = static_cast<AudioEngine *>(arg);
+    while (true) {
+        if (xSemaphoreTake(s_cap_start_sem, portMAX_DELAY) == pdTRUE) {
+            s_cap_active.store(true);
+            eng->captureWorkerLoop();
+            s_cap_active.store(false);
+        }
+    }
+}
+
+void captureFileTaskEntry(void *arg)
+{
+    s_cap_active.store(true);
     static_cast<AudioEngine *>(arg)->captureWorkerLoop();
+    s_cap_active.store(false);
+    s_worker.store(nullptr);
+    vTaskDelete(nullptr);
 }
 
 void beepTaskEntry(void *arg)
@@ -147,6 +167,7 @@ esp_err_t AudioEngine::init()
 {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     if (!s_codec_mux) s_codec_mux = xSemaphoreCreateMutex();
+    if (!s_cap_start_sem) s_cap_start_sem = xSemaphoreCreateBinary();
     if (!s_beep_q) s_beep_q = xQueueCreate(6, sizeof(BeepCmd));
     if (s_ready.load()) return ESP_OK;
 
@@ -166,6 +187,11 @@ esp_err_t AudioEngine::init()
     s_ready.store(true);
     if (!s_beep_task) {
         xTaskCreatePinnedToCoreWithCaps(beepTaskEntry, "aud_beep", 3072, this, 3, &s_beep_task, 1,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!s_cap_task) {
+        // Persistent 6KB PSRAM task for Spectrum & VoiceBuf capture (never exits, zero WithCaps delete!)
+        xTaskCreatePinnedToCoreWithCaps(capturePersistentEntry, "aud_cap", 6144, this, 3, &s_cap_task, 1,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
     ESP_LOGI(TAG, "ES8311 + ES7210 audio engine ready");
@@ -223,9 +249,9 @@ void AudioEngine::closeDuplex()
 
 static void stopExistingWorker()
 {
-    if (s_worker.load() != nullptr) {
+    if (s_cap_active.load() || s_worker.load() != nullptr || s_mode.load() != CaptureMode::None) {
         s_stop_req.store(true);
-        for (int i = 0; i < 60 && s_worker.load() != nullptr; ++i) {
+        for (int i = 0; i < 80 && (s_cap_active.load() || s_worker.load() != nullptr); ++i) {
             vTaskDelay(pdMS_TO_TICKS(15));
         }
     }
@@ -235,16 +261,11 @@ static void stopExistingWorker()
 
 esp_err_t AudioEngine::startSpectrum()
 {
-    if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
+    if (!s_ready.load() || !s_cap_task || !s_cap_start_sem) return ESP_ERR_INVALID_STATE;
     stopExistingWorker();
     s_mode.store(CaptureMode::Spectrum);
-    TaskHandle_t h = nullptr;
-    if (xTaskCreatePinnedToCoreWithCaps(captureTaskEntry, "aud_spec", 6144, this, 3, &h, 1,
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-        s_mode.store(CaptureMode::None);
-        return ESP_ERR_NO_MEM;
-    }
-    s_worker.store(h);
+    s_cap_active.store(true);
+    xSemaphoreGive(s_cap_start_sem);
     return ESP_OK;
 }
 
@@ -274,9 +295,8 @@ esp_err_t AudioEngine::startRecordingToFile(const std::string &path)
     s_rec_ms.store(0);
     s_mode.store(CaptureMode::FileRec);
     TaskHandle_t h = nullptr;
-    // Internal-DRAM stack required because WAV recording may write to SPIFFS flash
-    if (xTaskCreatePinnedToCoreWithCaps(captureTaskEntry, "aud_rec", 5120, this, 3, &h, 1,
-                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) != pdPASS) {
+    // Standard internal-DRAM task so WAV recording writes to SPIFFS and exits cleanly via vTaskDelete
+    if (xTaskCreatePinnedToCore(captureFileTaskEntry, "aud_rec", 5120, this, 3, &h, 1) != pdPASS) {
         s_mode.store(CaptureMode::None);
         return ESP_ERR_NO_MEM;
     }
@@ -298,7 +318,7 @@ float AudioEngine::getLiveMicLevel() const { return s_mic_level.load(); }
 
 esp_err_t AudioEngine::startVoiceCapture()
 {
-    if (!s_ready.load()) {
+    if (!s_ready.load() || !s_cap_task || !s_cap_start_sem) {
         xSemaphoreTake(s_mux, portMAX_DELAY);
         s_last_err = "Audio codec not initialized";
         xSemaphoreGive(s_mux);
@@ -322,16 +342,8 @@ esp_err_t AudioEngine::startVoiceCapture()
     s_rec_ms.store(0);
     s_mic_level.store(0.0f);
     s_mode.store(CaptureMode::VoiceBuf);
-    TaskHandle_t h = nullptr;
-    if (xTaskCreatePinnedToCoreWithCaps(captureTaskEntry, "aud_voice", 6144, this, 3, &h, 1,
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
-        s_mode.store(CaptureMode::None);
-        xSemaphoreTake(s_mux, portMAX_DELAY);
-        s_last_err = "Voice capture task create failed";
-        xSemaphoreGive(s_mux);
-        return ESP_ERR_NO_MEM;
-    }
-    s_worker.store(h);
+    s_cap_active.store(true);
+    xSemaphoreGive(s_cap_start_sem);
     return ESP_OK;
 }
 
@@ -377,8 +389,6 @@ void AudioEngine::captureWorkerLoop()
         s_last_err = std::string("Mic open failed (") + esp_err_to_name(err) + ")";
         xSemaphoreGive(s_mux);
         s_mode.store(CaptureMode::None);
-        s_worker.store(nullptr);
-        vTaskDeleteWithCaps(nullptr);
         return;
     }
 
@@ -413,8 +423,6 @@ void AudioEngine::captureWorkerLoop()
         closeDuplex();
         xSemaphoreGive(s_codec_mux);
         s_mode.store(CaptureMode::None);
-        s_worker.store(nullptr);
-        vTaskDeleteWithCaps(nullptr);
         return;
     }
 
@@ -521,8 +529,6 @@ void AudioEngine::captureWorkerLoop()
     xSemaphoreGive(s_codec_mux);
 
     s_mode.store(CaptureMode::None);
-    s_worker.store(nullptr);
-    vTaskDeleteWithCaps(nullptr);
 }
 
 esp_err_t AudioEngine::playPcm16Mono(const int16_t *samples, size_t count, uint32_t sample_rate)

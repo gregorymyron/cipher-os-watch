@@ -96,16 +96,19 @@ public:
     std::string buildIntelJson() const;
     std::string buildWifiCsv() const;
     std::string buildBleCsv() const;
+    std::string buildWigleCsv() const;
     std::string getIntelSummaryForAi() const;
 
-    // Internal worker loop (internal-RAM stack)
-    void workerLoop();
+    // Split worker loops: 4KB internal-DRAM SPIFFS logger + 16KB PSRAM HTTPS/TLS net worker
+    void fileWorkerLoop();
+    void netWorkerLoop();
 
 private:
     DataSync() = default;
     void appendLogFile(const IntelEvent &ev);
     void appendAiLogFile(const std::string &role, const std::string &content);
     bool pushWebhook(const IntelEvent &ev, int &http_code, std::string &err_out);
+    bool runTestWebhookNow(std::string &out_status);
     void fetchWeatherNow();
     void fetchCryptoNow();
     void runSmartActionNow(int idx);

@@ -447,13 +447,16 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
 void fingerprintDevice(BleDeviceInfo &dev, const struct ble_hs_adv_fields &fields)
 {
     dev.is_tracker = false;
+    dev.is_phone = false;
+    dev.is_surveillance = false;
+    dev.detail.clear();
     dev.fingerprint = "BLE Device";
 
     if (fields.mfg_data_len >= 2 && fields.mfg_data) {
         uint16_t cid = static_cast<uint16_t>(fields.mfg_data[0]) | (static_cast<uint16_t>(fields.mfg_data[1]) << 8);
         dev.company_id = cid;
         switch (cid) {
-            case 0x004C: // Apple
+            case 0x004C: // Apple Continuity Protocol
                 if (fields.mfg_data_len >= 3) {
                     uint8_t t = fields.mfg_data[2];
                     if (t == 0x12) {
@@ -462,24 +465,54 @@ void fingerprintDevice(BleDeviceInfo &dev, const struct ble_hs_adv_fields &field
                     } else if (t == 0x07) {
                         dev.fingerprint = "AirPods/Beats";
                     } else if (t == 0x10) {
-                        dev.fingerprint = "Apple Nearby";
-                    } else if (t == 0x0F || t == 0x05) {
-                        dev.fingerprint = "Apple Handoff";
+                        dev.fingerprint = "iPhone/iPad";
+                        dev.is_phone = true;
+                        if (fields.mfg_data_len >= 5) {
+                            uint8_t act = fields.mfg_data[4] & 0x0F;
+                            dev.detail = (act != 0) ? "Screen ON" : "Idle";
+                        }
+                    } else if (t == 0x05) {
+                        dev.fingerprint = "iPhone AirDrop";
+                        dev.is_phone = true;
+                        dev.detail = "AirDrop";
+                    } else if (t == 0x0C || t == 0x0F) {
+                        dev.fingerprint = "iPhone/Apple";
+                        dev.is_phone = true;
+                        dev.detail = "Handoff";
+                    } else if (t == 0x09) {
+                        dev.fingerprint = "Apple AirPlay";
                     } else {
                         dev.fingerprint = "Apple Device";
+                        dev.is_phone = true;
                     }
                 } else {
                     dev.fingerprint = "Apple Device";
+                    dev.is_phone = true;
                 }
                 break;
+            case 0x0075:
+                dev.fingerprint = "Samsung Galaxy";
+                dev.is_phone = true;
+                break;
+            case 0x00E0:
+                dev.fingerprint = "Android/Pixel";
+                dev.is_phone = true;
+                break;
+            case 0x058E:
+            case 0x01AB:
+                dev.fingerprint = "Meta Glasses";
+                dev.is_surveillance = true;
+                dev.detail = "Smart Cam";
+                break;
             case 0x0006: dev.fingerprint = "Microsoft"; break;
-            case 0x0075: dev.fingerprint = "Samsung"; break;
-            case 0x00E0: dev.fingerprint = "Google"; break;
             case 0x0059: dev.fingerprint = "Nordic Semi"; break;
             case 0x02E5: dev.fingerprint = "Espressif"; break;
             case 0x0087: dev.fingerprint = "Garmin"; break;
-            case 0x0157: dev.fingerprint = "Xiaomi/Mi"; break;
-            case 0x038F: dev.fingerprint = "Xiaomi"; break;
+            case 0x0157:
+            case 0x038F:
+                dev.fingerprint = "Xiaomi/Phone";
+                dev.is_phone = true;
+                break;
             case 0x0171: dev.fingerprint = "Amazon"; break;
             case 0x012D: dev.fingerprint = "Sony Audio"; break;
             default: break;
@@ -489,9 +522,10 @@ void fingerprintDevice(BleDeviceInfo &dev, const struct ble_hs_adv_fields &field
     for (int i = 0; i < fields.num_uuids16; ++i) {
         uint16_t u = fields.uuids16[i].value;
         if (u == 0xFEED) { dev.fingerprint = "Tile Tracker"; dev.is_tracker = true; }
-        else if (u == 0xFD5A) { dev.fingerprint = "SmartTag"; dev.is_tracker = true; }
-        else if (u == 0xFE2C) { dev.fingerprint = "Fast Pair"; }
-        else if (u == 0x3080 || u == 0x3081 || u == 0x3082) { dev.fingerprint = "Flipper Zero"; }
+        else if (u == 0xFD5A) { dev.fingerprint = "SmartTag"; dev.is_tracker = true; dev.is_phone = false; }
+        else if (u == 0xFE2C) { dev.fingerprint = "Android Phone"; dev.is_phone = true; dev.detail = "Fast Pair"; }
+        else if (u == 0xFCF1 || u == 0xFEAA) { dev.fingerprint = "Android FindMy"; dev.is_phone = true; }
+        else if (u == 0x3080 || u == 0x3081 || u == 0x3082) { dev.fingerprint = "Flipper Zero"; dev.is_surveillance = true; }
         else if (u == 0x1812) { dev.fingerprint = "BLE HID"; }
         else if (u == 0x180D) { dev.fingerprint = "Heart Monitor"; }
     }
@@ -499,10 +533,31 @@ void fingerprintDevice(BleDeviceInfo &dev, const struct ble_hs_adv_fields &field
     if (!dev.name.empty()) {
         std::string low = dev.name;
         for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (low.find("flipper") != std::string::npos) dev.fingerprint = "Flipper Zero";
+        if (low.find("flipper") != std::string::npos) { dev.fingerprint = "Flipper Zero"; dev.is_surveillance = true; }
+        else if (low.find("flock") != std::string::npos || low.find("penguin") != std::string::npos || low.find("fs_ext") != std::string::npos) {
+            dev.fingerprint = "Flock ALPR"; dev.is_surveillance = true; dev.detail = "Plate Cam";
+        }
+        else if (low.find("axon") != std::string::npos || low.find("taser") != std::string::npos || low.find("bodycam") != std::string::npos) {
+            dev.fingerprint = "Axon BodyCam"; dev.is_surveillance = true; dev.detail = "BodyCam";
+        }
+        else if (low.find("wyze") != std::string::npos || low.find("ring") != std::string::npos ||
+                 low.find("blink") != std::string::npos || low.find("arlo") != std::string::npos ||
+                 low.find("reolink") != std::string::npos || low.find("eufy") != std::string::npos) {
+            dev.fingerprint = "Smart Camera"; dev.is_surveillance = true;
+        }
         else if (low.find("airtag") != std::string::npos) { dev.fingerprint = "AirTag"; dev.is_tracker = true; }
         else if (low.find("tile") != std::string::npos) { dev.fingerprint = "Tile Tracker"; dev.is_tracker = true; }
         else if (low.find("smarttag") != std::string::npos) { dev.fingerprint = "SmartTag"; dev.is_tracker = true; }
+        else if (low.find("iphone") != std::string::npos) { dev.fingerprint = "iPhone"; dev.is_phone = true; }
+        else if (low.find("galaxy") != std::string::npos || low.find("s21") != std::string::npos ||
+                 low.find("s22") != std::string::npos || low.find("s23") != std::string::npos ||
+                 low.find("s24") != std::string::npos || low.find("s25") != std::string::npos) {
+            dev.fingerprint = "Samsung Galaxy"; dev.is_phone = true;
+        }
+        else if (low.find("pixel") != std::string::npos || low.find("oneplus") != std::string::npos ||
+                 low.find("motorola") != std::string::npos || low.find("android") != std::string::npos) {
+            dev.fingerprint = "Android Phone"; dev.is_phone = true;
+        }
     }
 }
 
@@ -537,7 +592,7 @@ int gapEventCb(struct ble_gap_event *event, void *)
                     fingerprintDevice(d, fields);
                     d.last_seen_us = now_us;
                     d.seen_count = 1;
-                    if (d.is_tracker || d.fingerprint == "Flipper Zero") {
+                    if (d.is_tracker || d.is_surveillance) {
                         newly_found_alert = true;
                         alert_kind = d.fingerprint;
                         alert_name = d.name.empty() ? d.fingerprint : d.name;
@@ -961,12 +1016,35 @@ esp_err_t BleRadar::sendCameraShutter()
     return sendKeyCombo("MEDIA_VOL_UP");
 }
 
+int BleRadar::getPhoneCount() const
+{
+    int cnt = 0;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    for (const auto &d : s_devices) {
+        if (d.is_phone) cnt++;
+    }
+    xSemaphoreGive(s_mux);
+    return cnt;
+}
+
+int BleRadar::getSurveillanceCount() const
+{
+    int cnt = 0;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    for (const auto &d : s_devices) {
+        if (d.is_surveillance) cnt++;
+    }
+    xSemaphoreGive(s_mux);
+    return cnt;
+}
+
 std::string BleRadar::getTelemetrySummary() const
 {
     auto devs = getDevices();
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), "BLE=%zu devices (%d trackers) HID=%s",
-                  devs.size(), getTrackerCount(), isHidConnected() ? "PAIRED" : "IDLE");
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "BLE=%zu (%d phones, %d trackers, %d cams/alerts) HID=%s",
+                  devs.size(), getPhoneCount(), getTrackerCount(), getSurveillanceCount(),
+                  isHidConnected() ? "PAIRED" : "IDLE");
     return buf;
 }
 

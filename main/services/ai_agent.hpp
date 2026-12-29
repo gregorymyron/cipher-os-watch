@@ -52,9 +52,10 @@ public:
 
 private:
     AiAgent() = default;
-    std::string buildSystemPrompt() const;
+    std::string buildSystemPrompt(const std::string &user_text) const;
     std::string transcribeWav(const std::vector<uint8_t> &wav, std::string &err_out);
     std::string chatCompletion(const std::string &user_text, std::string &err_out);
+    std::string querySyncInternal(const std::string &prompt, std::string *err_out);
     void speakReplyIfEnabled(const std::string &reply_text);
     void appendHistory(const std::string &role, const std::string &content);
     void setState(AiState st, const std::string &msg);

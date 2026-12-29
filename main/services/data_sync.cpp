@@ -49,8 +49,19 @@ struct QueuedAiLog {
 
 SemaphoreHandle_t s_mux = nullptr;
 QueueHandle_t s_ev_q = nullptr;
+QueueHandle_t s_file_q = nullptr;
 QueueHandle_t s_ai_q = nullptr;
-TaskHandle_t s_task = nullptr;
+TaskHandle_t s_file_task = nullptr;
+TaskHandle_t s_net_task = nullptr;
+
+// Safe proxy so httpd (6KB stack) never runs mbedTLS directly during testWebhook()
+SemaphoreHandle_t s_test_wh_done = nullptr;
+std::atomic<bool> s_test_wh_req{false};
+bool s_test_wh_ok = false;
+std::string s_test_wh_status;
+
+double s_geo_lat = 0.0;
+double s_geo_lon = 0.0;
 
 std::vector<IntelEvent> s_recent;
 WeatherInfo s_weather = {};
@@ -141,9 +152,14 @@ std::string csvEscape(const std::string &in)
     return out;
 }
 
-void workerEntry(void *arg)
+void fileWorkerEntry(void *arg)
 {
-    static_cast<DataSync *>(arg)->workerLoop();
+    static_cast<DataSync *>(arg)->fileWorkerLoop();
+}
+
+void netWorkerEntry(void *arg)
+{
+    static_cast<DataSync *>(arg)->netWorkerLoop();
 }
 
 } // namespace
@@ -157,19 +173,26 @@ DataSync &DataSync::instance()
 esp_err_t DataSync::init()
 {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (!s_test_wh_done) s_test_wh_done = xSemaphoreCreateBinary();
     if (!s_ev_q) s_ev_q = xQueueCreate(16, sizeof(QueuedEvent));
+    if (!s_file_q) s_file_q = xQueueCreate(16, sizeof(QueuedEvent));
     if (!s_ai_q) s_ai_q = xQueueCreate(8, sizeof(QueuedAiLog));
-    if (!s_task) {
-        // Explicit internal DRAM stack so SPIFFS writes & HTTP never trip PSRAM cache assert
+
+    if (!s_file_task) {
+        // Lightweight 4KB internal-DRAM worker exclusively for SPIFFS/SD writes (zero TLS!)
+        xTaskCreatePinnedToCore(fileWorkerEntry, "spiffs_log", 4096, this, 2, &s_file_task, 1);
+    }
+    if (!s_net_task) {
+        // 16KB PSRAM worker exclusively for HTTPS/TLS (Weather, Crypto, Webhooks, Speedtest)
         BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
-            workerEntry, "data_sync", 7168, this, 3, &s_task, 0,
-            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            netWorkerEntry, "net_sync", 16384, this, 2, &s_net_task, 0,
+            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (ok != pdPASS) {
-            ESP_LOGE(TAG, "Failed to start data_sync task!");
+            ESP_LOGE(TAG, "Failed to start net_sync task!");
             return ESP_ERR_NO_MEM;
         }
     }
-    ESP_LOGI(TAG, "DataSync intel + weather + crypto + ops pipeline ready");
+    ESP_LOGI(TAG, "DataSync ready (spiffs_log=4K int, net_sync=16K PSRAM)");
     return ESP_OK;
 }
 
@@ -462,7 +485,7 @@ bool DataSync::pushWebhook(const IntelEvent &ev, int &http_code, std::string &er
     return false;
 }
 
-bool DataSync::testWebhook(std::string &out_status)
+bool DataSync::runTestWebhookNow(std::string &out_status)
 {
     IntelEvent ev;
     ev.ts = static_cast<uint32_t>(time(nullptr));
@@ -490,6 +513,28 @@ bool DataSync::testWebhook(std::string &out_status)
     return ok;
 }
 
+bool DataSync::testWebhook(std::string &out_status)
+{
+    if (!s_net_task || !s_test_wh_done) {
+        out_status = "Sync service not ready";
+        return false;
+    }
+    if (s_test_wh_req.exchange(true)) {
+        out_status = "Webhook test already running";
+        return false;
+    }
+    if (xSemaphoreTake(s_test_wh_done, pdMS_TO_TICKS(15000)) == pdTRUE) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        bool ok = s_test_wh_ok;
+        out_status = s_test_wh_status;
+        xSemaphoreGive(s_mux);
+        return ok;
+    }
+    s_test_wh_req.store(false);
+    out_status = "Webhook test timed out";
+    return false;
+}
+
 void DataSync::fetchWeatherNow()
 {
     if (!WifiRecon::instance().getStatus().sta_connected) return;
@@ -511,6 +556,10 @@ void DataSync::fetchWeatherNow()
     }
     double lat = lat_j->valuedouble;
     double lon = lon_j->valuedouble;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_geo_lat = lat;
+    s_geo_lon = lon;
+    xSemaphoreGive(s_mux);
     std::string city = cJSON_IsString(city_j) ? city_j->valuestring : "";
     cJSON_Delete(geo);
 
@@ -770,26 +819,43 @@ void DataSync::runSpeedTestNow()
     BoardHal::instance().haptic(res.valid ? HapticPattern::Success : HapticPattern::Error);
 }
 
-void DataSync::workerLoop()
+void DataSync::fileWorkerLoop()
 {
     auto qp = std::make_unique<QueuedEvent>();
     auto aqp = std::make_unique<QueuedAiLog>();
     while (true) {
-        // Drain any safe AI chat SPIFFS log writes first
+        bool did_work = false;
         while (s_ai_q && xQueueReceive(s_ai_q, aqp.get(), 0) == pdTRUE) {
             appendAiLogFile(aqp->role, aqp->content);
+            did_work = true;
         }
+        if (s_file_q && xQueueReceive(s_file_q, qp.get(), pdMS_TO_TICKS(did_work ? 10 : 400)) == pdTRUE) {
+            IntelEvent ev;
+            ev.ts = qp->ts;
+            ev.type = qp->type;
+            ev.title = qp->title;
+            ev.summary = qp->summary;
+            appendLogFile(ev);
+        }
+    }
+}
 
-        if (xQueueReceive(s_ev_q, qp.get(), pdMS_TO_TICKS(500)) == pdTRUE) {
+void DataSync::netWorkerLoop()
+{
+    auto qp = std::make_unique<QueuedEvent>();
+    while (true) {
+        if (xQueueReceive(s_ev_q, qp.get(), pdMS_TO_TICKS(250)) == pdTRUE) {
+            // 1. Hand off SPIFFS/SD persistence to internal-DRAM spiffs_log worker
+            if (s_file_q) {
+                xQueueSend(s_file_q, qp.get(), 0);
+            }
+
             IntelEvent ev;
             ev.ts = qp->ts;
             ev.type = qp->type;
             ev.title = qp->title;
             ev.summary = qp->summary;
             ev.uploaded = false;
-
-            // 1. Always log persistently to SPIFFS/SD
-            appendLogFile(ev);
 
             // 2. Auto-upload if webhook configured & Wi-Fi STA online
             auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
@@ -818,6 +884,17 @@ void DataSync::workerLoop()
                 s_recent.resize(MAX_RECENT_EVENTS);
             }
             xSemaphoreGive(s_mux);
+        }
+
+        // Safe HTTPS webhook test triggered from WebPortal or BLE Deck
+        if (s_test_wh_req.exchange(false)) {
+            std::string st;
+            bool ok = runTestWebhookNow(st);
+            xSemaphoreTake(s_mux, portMAX_DELAY);
+            s_test_wh_ok = ok;
+            s_test_wh_status = st;
+            xSemaphoreGive(s_mux);
+            if (s_test_wh_done) xSemaphoreGive(s_test_wh_done);
         }
 
         // Smart Home / Webhook Trigger
@@ -908,6 +985,51 @@ std::string DataSync::buildBleCsv() const
                       csvEscape(d.fingerprint).c_str(),
                       d.is_tracker ? "YES" : "NO",
                       static_cast<unsigned long>(d.seen_count));
+        csv += line;
+    }
+    return csv;
+}
+
+std::string DataSync::buildWigleCsv() const
+{
+    double lat = 0.0, lon = 0.0;
+    if (s_mux) {
+        xSemaphoreTake(s_mux, portMAX_DELAY);
+        lat = s_geo_lat;
+        lon = s_geo_lon;
+        xSemaphoreGive(s_mux);
+    }
+
+    time_t now = time(nullptr);
+    struct tm t = {};
+    gmtime_r(&now, &t);
+    char ts[80];
+    std::snprintf(ts, sizeof(ts), "%04d-%02d-%02d %02d:%02d:%02d",
+                  t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+
+    std::string csv =
+        "WigleWifi-1.4,appRelease=2.4.0,model=Waveshare-ESP32-S3-2.06,release=ESP-IDF5.5,"
+        "device=CIPHER-WATCH,display=410x502,board=ESP32-S3,brand=CIPHER-OS\n"
+        "MAC,SSID,AuthMode,FirstSeen,Channel,RSSI,CurrentLatitude,CurrentLongitude,AltitudeMeters,AccuracyMeters,Type\n";
+
+    auto aps = WifiRecon::instance().getScanResults();
+    for (const auto &a : aps) {
+        char line[256];
+        std::snprintf(line, sizeof(line), "%s,%s,[%s],%s,%u,%d,%.6f,%.6f,0,50,WIFI\n",
+                      a.bssidStr().c_str(),
+                      csvEscape(a.hidden ? "" : a.ssid).c_str(),
+                      a.authStr(), ts, a.channel, a.rssi, lat, lon);
+        csv += line;
+    }
+
+    auto devs = BleRadar::instance().getDevices();
+    for (const auto &d : devs) {
+        std::string label = d.name.empty() ? d.fingerprint : (d.name + " [" + d.fingerprint + "]");
+        char line[256];
+        std::snprintf(line, sizeof(line), "%s,%s,Misc,%s,0,%d,%.6f,%.6f,0,50,BLE\n",
+                      d.addrStr().c_str(),
+                      csvEscape(label).c_str(),
+                      ts, d.rssi, lat, lon);
         csv += line;
     }
     return csv;

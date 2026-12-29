@@ -70,7 +70,7 @@ th{color:var(--cyn);font-size:11px}
 .tag.up{color:var(--grn);border-color:var(--grn)}
 .tag.loc{color:var(--amb);border-color:var(--amb)}
 </style></head><body>
-<h1><span>CIPHER//OS v2.3.6</span><span class="badge" id="hdr">ONLINE</span></h1>
+<h1><span>CIPHER//OS v2.4.0</span><span class="badge" id="hdr">ONLINE</span></h1>
 <div id="toast" class="toast"></div>
 <div class="tabs">
   <div class="tab active" onclick="showTab('tele',this)">TELEMETRY</div>
@@ -107,6 +107,7 @@ th{color:var(--cyn);font-size:11px}
     <button class="sec" onclick="loadIntel()">Refresh Intel</button>
   </div>
   <div style="margin-top:10px">
+    <a href="/api/export/wigle.csv" download="cipher_wigle.csv"><button class="grn" type="button">★ Export WiGLE-1.4 (Wardrive Go)</button></a>
     <a href="/api/export/wifi.csv" download="cipher_wifi.csv"><button class="sec" type="button">Export Wi-Fi CSV</button></a>
     <a href="/api/export/ble.csv" download="cipher_ble.csv"><button class="sec" type="button">Export BLE CSV</button></a>
   </div>
@@ -473,6 +474,14 @@ esp_err_t handleExportBleCsv(httpd_req_t *req)
     return httpd_resp_send(req, csv.c_str(), csv.size());
 }
 
+esp_err_t handleExportWigleCsv(httpd_req_t *req)
+{
+    std::string csv = DataSync::instance().buildWigleCsv();
+    httpd_resp_set_type(req, "text/csv");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"cipher_wigle.csv\"");
+    return httpd_resp_send(req, csv.c_str(), csv.size());
+}
+
 esp_err_t handleWebhookTest(httpd_req_t *req)
 {
     std::string status;
@@ -673,7 +682,7 @@ esp_err_t WebPortal::start()
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 6144;
     cfg.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 20;
     cfg.lru_purge_enable = true;
 
     esp_err_t err = httpd_start(&s_server, &cfg);
@@ -700,22 +709,23 @@ esp_err_t WebPortal::start()
         httpd_register_uri_handler(s_server, &u);
     };
 
-    reg("/",                    HTTP_GET,  handleRoot);
-    reg("/api/config",          HTTP_GET,  handleGetConfig);
-    reg("/api/config",          HTTP_POST, handlePostConfig);
-    reg("/api/telemetry",       HTTP_GET,  handleTelemetry);
-    reg("/api/intel",           HTTP_GET,  handleIntel);
-    reg("/api/export/wifi.csv", HTTP_GET,  handleExportWifiCsv);
-    reg("/api/export/ble.csv",  HTTP_GET,  handleExportBleCsv);
-    reg("/api/webhook_test",    HTTP_POST, handleWebhookTest);
-    reg("/api/weather_refresh", HTTP_POST, handleWeatherRefresh);
-    reg("/api/ai",              HTTP_POST, handleAiQuery);
-    reg("/api/files",           HTTP_GET,  handleListFiles);
-    reg("/api/download",        HTTP_GET,  handleDownload);
-    reg("/api/ota",             HTTP_POST, handleOtaUpload);
-    reg("/api/reboot",          HTTP_POST, handleReboot);
+    reg("/",                     HTTP_GET,  handleRoot);
+    reg("/api/config",           HTTP_GET,  handleGetConfig);
+    reg("/api/config",           HTTP_POST, handlePostConfig);
+    reg("/api/telemetry",        HTTP_GET,  handleTelemetry);
+    reg("/api/intel",            HTTP_GET,  handleIntel);
+    reg("/api/export/wifi.csv",  HTTP_GET,  handleExportWifiCsv);
+    reg("/api/export/ble.csv",   HTTP_GET,  handleExportBleCsv);
+    reg("/api/export/wigle.csv", HTTP_GET,  handleExportWigleCsv);
+    reg("/api/webhook_test",     HTTP_POST, handleWebhookTest);
+    reg("/api/weather_refresh",  HTTP_POST, handleWeatherRefresh);
+    reg("/api/ai",               HTTP_POST, handleAiQuery);
+    reg("/api/files",            HTTP_GET,  handleListFiles);
+    reg("/api/download",         HTTP_GET,  handleDownload);
+    reg("/api/ota",              HTTP_POST, handleOtaUpload);
+    reg("/api/reboot",           HTTP_POST, handleReboot);
 
-    ESP_LOGI(TAG, "Cyberdeck Web Command Deck v2.0 running on port 80");
+    ESP_LOGI(TAG, "Cyberdeck Web Command Deck v2.4.0 running on port 80");
     return ESP_OK;
 }
 
