@@ -107,6 +107,15 @@
         <div><label>API Key</label><input id="llm_api_key" type="password"></div>
       </div>
       <label>Custom System Prompt</label><textarea id="system_prompt"></textarea>
+      <label>Voice-to-Text (Whisper STT) URL — needed for TAP TO TALK</label>
+      <input id="stt_url" placeholder="https://api.groq.com/openai/v1/audio/transcriptions">
+      <div class="row">
+        <div><label>STT Model</label><input id="stt_model" placeholder="whisper-large-v3-turbo"></div>
+        <div><label>STT API Key (blank = reuse LLM key above)</label><input id="stt_api_key" type="password" placeholder="gsk_... (free at console.groq.com/keys)"></div>
+      </div>
+      <div style="font-size:11px;color:var(--mut);margin-top:6px">
+        Tip: Tap <b>Groq</b> above and paste a free <code>gsk_...</code> key from <a class="link" href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> (no credit card) to unlock both <b>Voice-to-Text</b> and fast <b>Llama 3.3 70B</b> chat.
+      </div>
       <label><input type="checkbox" id="tts_enabled" style="width:auto"> Speak AI Replies on Watch Speaker</label>
       <button onclick="saveAll()">Save AI Config</button>
     </div>
@@ -185,9 +194,9 @@ function aiPreset(p){
   if(p==='free'){$('llm_url').value='https://text.pollinations.ai/openai';$('llm_model').value='openai';$('llm_api_key').value='';}
   if(p==='ollama'){$('llm_url').value='http://192.168.0.100:11434/v1/chat/completions';$('llm_model').value='llama3.1';$('llm_api_key').value='';}
   if(p==='openrouter'){$('llm_url').value='https://openrouter.ai/api/v1/chat/completions';$('llm_model').value='mistralai/mistral-small-24b-instruct-2501';}
-  if(p==='groq'){$('llm_url').value='https://api.groq.com/openai/v1/chat/completions';$('llm_model').value='llama-3.3-70b-versatile';}
-  if(p==='openai'){$('llm_url').value='https://api.openai.com/v1/chat/completions';$('llm_model').value='gpt-4o-mini';}
-  toast('AI preset filled — tap Save AI Config');
+  if(p==='groq'){$('llm_url').value='https://api.groq.com/openai/v1/chat/completions';$('llm_model').value='llama-3.3-70b-versatile';$('stt_url').value='https://api.groq.com/openai/v1/audio/transcriptions';$('stt_model').value='whisper-large-v3-turbo';}
+  if(p==='openai'){$('llm_url').value='https://api.openai.com/v1/chat/completions';$('llm_model').value='gpt-4o-mini';$('stt_url').value='https://api.openai.com/v1/audio/transcriptions';$('stt_model').value='whisper-1';}
+  toast('AI preset filled — paste API key & tap Save AI Config');
 }
 
 async function connectBle(){
@@ -254,7 +263,7 @@ function handleLine(line){
   if (line.startsWith('CFG:')) {
     try {
       const c = JSON.parse(line.slice(4));
-      ['wifi_ssid','wifi_pass','llm_url','llm_api_key','llm_model','system_prompt','webhook_url','wol_name','wol_mac','smart1_name','smart1_url','smart2_name','smart2_url','timezone','brightness','sleep_timeout_sec','speaker_volume','watchface_idx','theme_idx'].forEach(k => {
+      ['wifi_ssid','wifi_pass','llm_url','llm_api_key','llm_model','system_prompt','stt_url','stt_model','stt_api_key','webhook_url','wol_name','wol_mac','smart1_name','smart1_url','smart2_name','smart2_url','timezone','brightness','sleep_timeout_sec','speaker_volume','watchface_idx','theme_idx'].forEach(k => {
         if ($(k) && c[k] !== undefined) $(k).value = c[k];
       });
       ['tts_enabled','wrist_wake','shake_to_ai','deauth_ids_alert','auto_upload_intel','weather_fahrenheit'].forEach(k => {
@@ -317,7 +326,7 @@ async function saveWifiOnly(){
 
 async function saveAll(){
   const body = {};
-  ['wifi_ssid','wifi_pass','llm_url','llm_api_key','llm_model','system_prompt','webhook_url','wol_name','wol_mac','smart1_name','smart1_url','smart2_name','smart2_url','timezone'].forEach(k => { if ($(k)) body[k] = $(k).value; });
+  ['wifi_ssid','wifi_pass','llm_url','llm_api_key','llm_model','system_prompt','stt_url','stt_model','stt_api_key','webhook_url','wol_name','wol_mac','smart1_name','smart1_url','smart2_name','smart2_url','timezone'].forEach(k => { if ($(k)) body[k] = $(k).value; });
   ['brightness','sleep_timeout_sec','speaker_volume','watchface_idx','theme_idx'].forEach(k => { if ($(k)) body[k] = parseInt($(k).value) || 0; });
   ['tts_enabled','wrist_wake','shake_to_ai','deauth_ids_alert','auto_upload_intel','weather_fahrenheit'].forEach(k => { if ($(k)) body[k] = $(k).checked; });
   toast('Syncing settings over Bluetooth...');
