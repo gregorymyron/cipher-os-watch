@@ -39,11 +39,13 @@ namespace {
 constexpr char TAG[] = "BLE_RADAR";
 
 SemaphoreHandle_t s_mux = nullptr;
+SemaphoreHandle_t s_hid_mux = nullptr;
 std::vector<BleDeviceInfo> s_devices;
 
 std::atomic<bool> s_inited{false};
 std::atomic<bool> s_synced{false};
 std::atomic<bool> s_scanning{false};
+std::atomic<bool> s_continuous_scan{false};
 std::atomic<bool> s_hid_adv{false};
 std::atomic<uint16_t> s_conn_handle{BLE_HS_CONN_HANDLE_NONE};
 uint8_t s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
@@ -59,7 +61,7 @@ uint8_t s_hid_kb_report[8] = {};
 uint8_t s_hid_media_report[2] = {};
 uint8_t s_hid_mouse_report[4] = {};
 
-// BLE Config Console RX accumulator & async command worker
+// BLE Config Console RX accumulator & async command/macro worker
 SemaphoreHandle_t s_cfg_mux = nullptr;
 std::string s_ble_rx_buf;
 QueueHandle_t s_ble_cmd_q = nullptr;
@@ -189,6 +191,13 @@ void bleCfgWorkerTask(void *)
                     sendBleConfigLine(std::string("WEBHOOK:") + s);
                     cJSON_free(s);
                 }
+            } else if (cmd.rfind("__MACRO__:", 0) == 0) {
+                size_t sep = cmd.find(':', 10);
+                if (sep != std::string::npos) {
+                    std::string mtype = cmd.substr(10, sep - 10);
+                    std::string mpay  = cmd.substr(sep + 1);
+                    BleRadar::instance().runMacro(mtype, mpay);
+                }
             } else if (cmd == "REBOOT") {
                 sendBleConfigLine("OK:REBOOTING");
                 vTaskDelay(pdMS_TO_TICKS(350));
@@ -311,10 +320,20 @@ static int gattAccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt *ctxt, v
                 os_mbuf_copydata(ctxt->om, 0, 1, &s_hid_ctrl_point);
             }
             return 0;
-        case 5: // Keyboard Input Report
-            return os_mbuf_append(ctxt->om, s_hid_kb_report, sizeof(s_hid_kb_report)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
-        case 6: // Media Input Report
-            return os_mbuf_append(ctxt->om, s_hid_media_report, sizeof(s_hid_media_report)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 5: { // Keyboard Input Report
+            uint8_t rep[8];
+            if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+            std::memcpy(rep, s_hid_kb_report, sizeof(rep));
+            if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+            return os_mbuf_append(ctxt->om, rep, sizeof(rep)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        case 6: { // Media Input Report
+            uint8_t rep[2];
+            if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+            std::memcpy(rep, s_hid_media_report, sizeof(rep));
+            if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+            return os_mbuf_append(ctxt->om, rep, sizeof(rep)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
         case 7: // Battery Level
         {
             uint8_t lvl = static_cast<uint8_t>(BoardHal::instance().getPower().battery_percent);
@@ -331,21 +350,26 @@ static int gattAccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt *ctxt, v
             return os_mbuf_append(ctxt->om, s_report_ref_kb, sizeof(s_report_ref_kb)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         case 11: // Report Ref Media
             return os_mbuf_append(ctxt->om, s_report_ref_media, sizeof(s_report_ref_media)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
-        case 12: // Mouse Input Report
-            return os_mbuf_append(ctxt->om, s_hid_mouse_report, sizeof(s_hid_mouse_report)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        case 12: { // Mouse Input Report
+            uint8_t rep[4];
+            if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+            std::memcpy(rep, s_hid_mouse_report, sizeof(rep));
+            if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+            return os_mbuf_append(ctxt->om, rep, sizeof(rep)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
         case 13: // Report Ref Mouse
             return os_mbuf_append(ctxt->om, s_report_ref_mouse, sizeof(s_report_ref_mouse)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         case 14: // BLE Config RX (Write chunks ending in \n)
             if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR && s_cfg_mux && s_ble_cmd_q) {
                 uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
                 if (len > 0 && len <= 512) {
-                    char tmp[512];
-                    os_mbuf_copydata(ctxt->om, 0, len, tmp);
+                    std::string tmp(len, '\0');
+                    os_mbuf_copydata(ctxt->om, 0, len, tmp.data());
                     xSemaphoreTake(s_cfg_mux, portMAX_DELAY);
                     if (s_ble_rx_buf.size() + len > 16384) {
                         s_ble_rx_buf.clear();
                     }
-                    s_ble_rx_buf.append(tmp, len);
+                    s_ble_rx_buf.append(tmp.data(), len);
                     size_t nl = std::string::npos;
                     while ((nl = s_ble_rx_buf.find('\n')) != std::string::npos) {
                         auto *line = new std::string(s_ble_rx_buf.substr(0, nl));
@@ -361,7 +385,7 @@ static int gattAccessCb(uint16_t, uint16_t, struct ble_gatt_access_ctxt *ctxt, v
             return 0;
         case 15: // BLE Config TX (Read/Notify)
         {
-            const char *ready = "CIPHER//OS v2.1 BLE READY\n";
+            const char *ready = "CIPHER//OS v3.0 BLE READY\n";
             return os_mbuf_append(ctxt->om, ready, std::strlen(ready)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
         }
         default:
@@ -581,6 +605,20 @@ int gapEventCb(struct ble_gap_event *event, void *)
             });
 
             if (it == s_devices.end()) {
+                if (s_devices.size() >= 64) {
+                    // Evict stalest (>45s) non-alert device so radar stays fresh in crowded areas
+                    auto evict_it = s_devices.end();
+                    int64_t oldest_us = now_us - 45000000LL;
+                    for (auto e = s_devices.begin(); e != s_devices.end(); ++e) {
+                        if (!e->is_tracker && !e->is_surveillance && e->last_seen_us < oldest_us) {
+                            oldest_us = e->last_seen_us;
+                            evict_it = e;
+                        }
+                    }
+                    if (evict_it != s_devices.end()) {
+                        s_devices.erase(evict_it);
+                    }
+                }
                 if (s_devices.size() < 64) {
                     BleDeviceInfo d;
                     std::memcpy(d.addr, event->disc.addr.val, 6);
@@ -619,6 +657,9 @@ int gapEventCb(struct ble_gap_event *event, void *)
         }
         case BLE_GAP_EVENT_DISC_COMPLETE:
             s_scanning.store(false);
+            if (s_continuous_scan.load() && s_synced.load()) {
+                BleRadar::instance().startScan();
+            }
             return 0;
 
         case BLE_GAP_EVENT_CONNECT:
@@ -801,13 +842,14 @@ BleRadar &BleRadar::instance()
 esp_err_t BleRadar::init()
 {
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
+    if (!s_hid_mux) s_hid_mux = xSemaphoreCreateMutex();
     if (!s_cfg_mux) s_cfg_mux = xSemaphoreCreateMutex();
     if (!s_ble_cmd_q) s_ble_cmd_q = xQueueCreate(8, sizeof(std::string *));
     if (s_inited.exchange(true)) return ESP_OK;
 
     if (!s_ble_cfg_task) {
         xTaskCreatePinnedToCoreWithCaps(
-            bleCfgWorkerTask, "ble_cfg", 5120, nullptr, 3, &s_ble_cfg_task, 0,
+            bleCfgWorkerTask, "ble_cfg", 8192, nullptr, 3, &s_ble_cfg_task, 0,
             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
 
@@ -860,10 +902,19 @@ esp_err_t BleRadar::startScan()
 
 esp_err_t BleRadar::stopScan()
 {
+    s_continuous_scan.store(false);
     if (!s_scanning.load()) return ESP_OK;
     ble_gap_disc_cancel();
     s_scanning.store(false);
     return ESP_OK;
+}
+
+void BleRadar::setContinuousScan(bool enable)
+{
+    s_continuous_scan.store(enable);
+    if (enable && !s_scanning.load()) {
+        startScan();
+    }
 }
 
 bool BleRadar::isScanning() const { return s_scanning.load(); }
@@ -881,7 +932,9 @@ std::vector<BleDeviceInfo> BleRadar::getDevices() const
     auto copy = s_devices;
     xSemaphoreGive(s_mux);
     std::sort(copy.begin(), copy.end(), [](const BleDeviceInfo &a, const BleDeviceInfo &b) {
-        if (a.is_tracker != b.is_tracker) return a.is_tracker > b.is_tracker;
+        bool a_alert = (a.is_tracker || a.is_surveillance);
+        bool b_alert = (b.is_tracker || b.is_surveillance);
+        if (a_alert != b_alert) return a_alert > b_alert;
         return a.rssi > b.rssi;
     });
     return copy;
@@ -927,12 +980,17 @@ esp_err_t BleRadar::sendKeyCombo(const std::string &combo)
     else if (combo == "MEDIA_MUTE") media_bit = (1U << 5);
 
     if (media_bit != 0) {
-        s_hid_media_report[0] = media_bit;
-        s_hid_media_report[1] = 0;
-        notifyReport(s_hid_input_media_handle, s_hid_media_report, 2);
+        uint8_t rep[2] = {media_bit, 0};
+        if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+        std::memcpy(s_hid_media_report, rep, 2);
+        if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+        notifyReport(s_hid_input_media_handle, rep, 2);
         vTaskDelay(pdMS_TO_TICKS(30));
-        s_hid_media_report[0] = 0;
-        return notifyReport(s_hid_input_media_handle, s_hid_media_report, 2);
+        rep[0] = 0;
+        if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+        std::memcpy(s_hid_media_report, rep, 2);
+        if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+        return notifyReport(s_hid_input_media_handle, rep, 2);
     }
 
     // Keyboard modifier+key combo like "CTRL+ALT+T", "GUI+L"
@@ -959,13 +1017,19 @@ esp_err_t BleRadar::sendKeyCombo(const std::string &combo)
         start = plus + 1;
     }
 
-    std::memset(s_hid_kb_report, 0, sizeof(s_hid_kb_report));
-    s_hid_kb_report[0] = mod;
-    s_hid_kb_report[2] = key;
-    notifyReport(s_hid_input_kb_handle, s_hid_kb_report, 8);
+    uint8_t rep[8] = {};
+    rep[0] = mod;
+    rep[2] = key;
+    if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+    std::memcpy(s_hid_kb_report, rep, 8);
+    if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+    notifyReport(s_hid_input_kb_handle, rep, 8);
     vTaskDelay(pdMS_TO_TICKS(35));
-    std::memset(s_hid_kb_report, 0, sizeof(s_hid_kb_report));
-    return notifyReport(s_hid_input_kb_handle, s_hid_kb_report, 8);
+    std::memset(rep, 0, 8);
+    if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+    std::memcpy(s_hid_kb_report, rep, 8);
+    if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+    return notifyReport(s_hid_input_kb_handle, rep, 8);
 }
 
 esp_err_t BleRadar::sendText(const std::string &text)
@@ -974,13 +1038,19 @@ esp_err_t BleRadar::sendText(const std::string &text)
     for (char ch : text) {
         uint8_t mod = 0, code = 0;
         if (!asciiToHid(ch, mod, code)) continue;
-        std::memset(s_hid_kb_report, 0, sizeof(s_hid_kb_report));
-        s_hid_kb_report[0] = mod;
-        s_hid_kb_report[2] = code;
-        notifyReport(s_hid_input_kb_handle, s_hid_kb_report, 8);
+        uint8_t rep[8] = {};
+        rep[0] = mod;
+        rep[2] = code;
+        if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+        std::memcpy(s_hid_kb_report, rep, 8);
+        if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+        notifyReport(s_hid_input_kb_handle, rep, 8);
         vTaskDelay(pdMS_TO_TICKS(18));
-        std::memset(s_hid_kb_report, 0, sizeof(s_hid_kb_report));
-        notifyReport(s_hid_input_kb_handle, s_hid_kb_report, 8);
+        std::memset(rep, 0, 8);
+        if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+        std::memcpy(s_hid_kb_report, rep, 8);
+        if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+        notifyReport(s_hid_input_kb_handle, rep, 8);
         vTaskDelay(pdMS_TO_TICKS(18));
     }
     return ESP_OK;
@@ -992,14 +1062,28 @@ esp_err_t BleRadar::runMacro(const std::string &type, const std::string &payload
     return sendText(payload);
 }
 
+void BleRadar::runMacroAsync(const std::string &type, const std::string &payload)
+{
+    if (!s_ble_cmd_q) return;
+    auto *cmd = new std::string("__MACRO__:" + type + ":" + payload);
+    if (xQueueSend(s_ble_cmd_q, &cmd, 0) != pdTRUE) {
+        delete cmd;
+    }
+}
+
 esp_err_t BleRadar::sendMouseMove(int8_t dx, int8_t dy, uint8_t buttons, int8_t wheel)
 {
     if (!isHidConnected()) return ESP_ERR_INVALID_STATE;
-    s_hid_mouse_report[0] = buttons & 0x07;
-    s_hid_mouse_report[1] = static_cast<uint8_t>(dx);
-    s_hid_mouse_report[2] = static_cast<uint8_t>(dy);
-    s_hid_mouse_report[3] = static_cast<uint8_t>(wheel);
-    return notifyReport(s_hid_input_mouse_handle, s_hid_mouse_report, sizeof(s_hid_mouse_report));
+    uint8_t rep[4] = {
+        static_cast<uint8_t>(buttons & 0x07),
+        static_cast<uint8_t>(dx),
+        static_cast<uint8_t>(dy),
+        static_cast<uint8_t>(wheel),
+    };
+    if (s_hid_mux) xSemaphoreTake(s_hid_mux, portMAX_DELAY);
+    std::memcpy(s_hid_mouse_report, rep, 4);
+    if (s_hid_mux) xSemaphoreGive(s_hid_mux);
+    return notifyReport(s_hid_input_mouse_handle, rep, sizeof(rep));
 }
 
 esp_err_t BleRadar::sendMouseClick(uint8_t button_mask)

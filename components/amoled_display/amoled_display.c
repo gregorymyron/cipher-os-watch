@@ -3,6 +3,7 @@
 #include "amoled_display.h"
 #include "dev_display_lcd.h"
 #include "dev_lcd_touch.h"
+#include "esp_attr.h"
 #include "esp_board_manager.h"
 #include "esp_board_periph.h"
 #include "esp_board_device.h"
@@ -17,6 +18,7 @@ static i2c_master_bus_handle_t bus;
 static i2c_port_num_t bus_port;
 static uint8_t brightness;
 static bool factory_mode;
+static DRAM_ATTR uint8_t s_bright_param;
 
 // Video playback opens the codecs before it starts LVGL. Both paths use the
 // same Board Manager bus, with the original external pull-ups and ISR settings.
@@ -50,11 +52,18 @@ esp_err_t amoled_set_brightness(int percent)
     if (percent < 0 || percent > 100) {
         return ESP_ERR_INVALID_ARG;
     }
-    uint8_t value = percent * 255 / 100;
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(lcd->io_handle, 0x02005100, &value, 1),
-                        TAG, "Brightness");
-    brightness = value;
-    return ESP_OK;
+    uint8_t value = (uint8_t)(percent * 255 / 100);
+    // Serialize QSPI brightness command against LVGL flush DMA on the same spi_device_t handle.
+    if (!lvgl_port_lock(250)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    s_bright_param = value;
+    esp_err_t ret = esp_lcd_panel_io_tx_param(lcd->io_handle, 0x02005100, &s_bright_param, 1);
+    if (ret == ESP_OK) {
+        brightness = value;
+    }
+    lvgl_port_unlock();
+    return ret;
 }
 
 int amoled_get_brightness(void)
@@ -209,7 +218,7 @@ lv_display_t *amoled_start(const lvgl_port_cfg_t *port, bool factory)
         .hres = cfg->lcd_width,
         .vres = cfg->lcd_height,
         .color_format = LV_COLOR_FORMAT_RGB565,
-        .flags = { .sw_rotate = true, .buff_dma = factory, .swap_bytes = true },
+        .flags = { .sw_rotate = false, .buff_dma = factory, .swap_bytes = true },
     };
     // QSPI needs the panel IO transfer-completion callback.
     lv_display_t *disp = lvgl_port_add_disp(&display);

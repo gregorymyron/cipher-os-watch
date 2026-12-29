@@ -69,9 +69,11 @@ struct OsConfig {
     int theme_idx = 0;       // 0=Cyan, 1=Emerald, 2=Crimson, 3=Ultraviolet
     bool weather_fahrenheit = true;
 
-    // Persistent IMU Level Calibration, Arcade High Scores & Ghostgotchi Pet
+    // Persistent IMU Level Calibration, Daily Steps, Arcade High Scores & Ghostgotchi Pet
     float imu_pitch_offset = 0.0f;
     float imu_roll_offset = 0.0f;
+    uint32_t daily_steps = 0;
+    int steps_ymd = 0;
     int arcade_high_score = 0;
     int reflex_best_ms = 0;
     int simon_best_lvl = 0;
@@ -104,12 +106,20 @@ public:
 
     OsConfig get() const;
     void update(const OsConfig &cfg);
+    void saveSteps(uint32_t steps, int ymd);
 
-    // Zero-stack-overhead helpers for event handlers & small-stack workers
+    // Zero-stack-overhead helpers for event handlers & LVGL refresh timers
     bool hasWifiSsid() const;
     bool isDeauthIdsAlertEnabled() const;
+    bool isWeatherFahrenheit() const;
+    bool isTtsEnabled() const;
+    int getWatchfaceIdx() const;
+    int getPetXp() const;
+    int getPetPets() const;
+    std::string getLlmModel() const;
     std::string getWifiSignature() const;
     std::string getWebhookUrl() const;
+    std::vector<TotpAccount> getTotpAccounts() const;
 
     std::string toJson(bool mask_secrets = false) const;
     bool applyJson(const std::string &json_str);

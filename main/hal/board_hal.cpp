@@ -27,6 +27,8 @@
 #include "pcf85063a.h"
 #include "qmi8658.h"
 
+#include "services/config_store.hpp"
+
 #define XPOWERS_CHIP_AXP2101
 #include "XPowersLib.h"
 
@@ -68,6 +70,7 @@ PowerTelemetry s_power = {};
 ImuTelemetry s_imu_data = {};
 StorageInfo s_storage = {};
 ButtonCallback s_btn_cb;
+std::vector<I2cDeviceEntry> s_last_i2c_scan;
 
 std::atomic<int> s_saved_brightness{85};
 std::atomic<bool> s_screen_asleep{false};
@@ -76,10 +79,25 @@ std::atomic<bool> s_wrist_wake{true};
 std::atomic<bool> s_double_shake_en{false};
 std::atomic<int64_t> s_last_activity_us{0};
 std::atomic<int64_t> s_haptic_quiet_until_us{0};
+std::atomic<bool> s_rtc_sync_req{false};
+std::atomic<bool> s_i2c_scan_req{false};
+std::atomic<bool> s_i2c_scanning{false};
+std::atomic<int> s_steps_ymd{0};
+std::atomic<bool> s_steps_inited{false};
+uint32_t s_last_saved_steps = 0;
 float s_imu_pitch_off = 0.0f;
 float s_imu_roll_off  = 0.0f;
 float s_imu_raw_pitch = 0.0f;
 float s_imu_raw_roll  = 0.0f;
+
+int currentYmd()
+{
+    time_t now = time(nullptr);
+    struct tm t = {};
+    localtime_r(&now, &t);
+    if (t.tm_year + 1900 < 2024) return 0;
+    return (t.tm_year + 1900) * 10000 + (t.tm_mon + 1) * 100 + t.tm_mday;
+}
 
 int pmuReadCb(uint8_t, uint8_t reg, uint8_t *data, uint8_t len)
 {
@@ -183,14 +201,14 @@ esp_err_t BoardHal::init()
     // Sync system clock from battery-backed RTC
     syncSystemFromRtc();
 
-    // Start background sensor + button polling task & haptic task (PSRAM stacks — never touch flash)
-    xTaskCreatePinnedToCoreWithCaps(sensorTaskEntry, "hal_sensors", 4096, this, 4, nullptr, 1,
+    // Start background sensor + button polling task (6KB PSRAM) & haptic task (3KB PSRAM)
+    xTaskCreatePinnedToCoreWithCaps(sensorTaskEntry, "hal_sensors", 6144, this, 4, nullptr, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     xTaskCreatePinnedToCoreWithCaps(hapticTaskEntry, "hal_haptic",  3072, this, 3, nullptr, 1,
                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
     ESP_LOGI(TAG, "HAL init complete: PMU=%d RTC=%d IMU=%d SD=%d SPIFFS=%d",
-             s_pmu_ok, s_rtc_ok, s_imu_ok, s_storage.sd_mounted, s_storage.spiffs_mounted);
+             s_pmu_ok, s_rtc_ok, s_imu_ok, getStorage().sd_mounted, getStorage().spiffs_mounted);
     return ESP_OK;
 }
 
@@ -269,7 +287,7 @@ void BoardHal::initImu()
     if (qmi8658_init(&s_imu, bus, QMI8658_ADDRESS_HIGH) == ESP_OK) {
         qmi8658_set_accel_range(&s_imu, QMI8658_ACCEL_RANGE_8G);
         qmi8658_set_accel_odr(&s_imu, QMI8658_ACCEL_ODR_125HZ);
-        qmi8658_set_accel_unit_mps2(&s_imu, false); // read in g
+        qmi8658_set_accel_unit_mps2(&s_imu, false); // read in mg (1000.0 = 1g)
         qmi8658_set_gyro_range(&s_imu, QMI8658_GYRO_RANGE_512DPS);
         qmi8658_set_gyro_odr(&s_imu, QMI8658_GYRO_ODR_125HZ);
         qmi8658_set_gyro_unit_rads(&s_imu, false);  // read in deg/s
@@ -282,13 +300,15 @@ void BoardHal::initImu()
 
 esp_err_t BoardHal::mountSdCard()
 {
-    if (s_storage.sd_mounted && media_sdcard) {
+    if (getStorage().sd_mounted && media_sdcard) {
         return ESP_OK;
     }
     esp_err_t err = media_sdcard_mount();
+    bool mounted = false;
     xSemaphoreTake(s_state_mux, portMAX_DELAY);
     if (err == ESP_OK && media_sdcard) {
         s_storage.sd_mounted = true;
+        mounted = true;
         strlcpy(s_storage.card_name, media_sdcard->cid.name, sizeof(s_storage.card_name));
         uint64_t total = 0, free_b = 0;
         if (esp_vfs_fat_info(CONFIG_MEDIA_SD_MOUNT_POINT, &total, &free_b) == ESP_OK) {
@@ -302,7 +322,7 @@ esp_err_t BoardHal::mountSdCard()
         ESP_LOGW(TAG, "SD card not inserted or mount failed (%s)", esp_err_to_name(err));
     }
     xSemaphoreGive(s_state_mux);
-    if (s_storage.sd_mounted) {
+    if (mounted) {
         ensureDataDirs();
     }
     return err;
@@ -310,7 +330,7 @@ esp_err_t BoardHal::mountSdCard()
 
 esp_err_t BoardHal::unmountSdCard()
 {
-    if (!s_storage.sd_mounted) return ESP_OK;
+    if (!getStorage().sd_mounted) return ESP_OK;
     esp_err_t err = media_sdcard_unmount();
     xSemaphoreTake(s_state_mux, portMAX_DELAY);
     s_storage.sd_mounted = false;
@@ -323,7 +343,7 @@ esp_err_t BoardHal::unmountSdCard()
 
 void BoardHal::ensureDataDirs()
 {
-    if (s_storage.sd_mounted) {
+    if (getStorage().sd_mounted) {
         mkdir("/sdcard/cipher_os", 0755);
         mkdir("/sdcard/cipher_os/captures", 0755);
         mkdir("/sdcard/cipher_os/recordings", 0755);
@@ -333,10 +353,7 @@ void BoardHal::ensureDataDirs()
 
 std::string BoardHal::getDataRoot() const
 {
-    xSemaphoreTake(s_state_mux, portMAX_DELAY);
-    bool sd = s_storage.sd_mounted;
-    xSemaphoreGive(s_state_mux);
-    return sd ? "/sdcard/cipher_os" : "/spiffs";
+    return getStorage().sd_mounted ? "/sdcard/cipher_os" : "/spiffs";
 }
 
 PowerTelemetry BoardHal::getPower() const
@@ -473,7 +490,6 @@ void BoardHal::syncSystemFromRtc()
     struct tm t = {};
     if (!rtcRead(t)) return;
     if (t.tm_year + 1900 < 2024) {
-        // Default sane date if RTC was uninitialized
         t.tm_year = 2026 - 1900;
         t.tm_mon = 0;
         t.tm_mday = 1;
@@ -498,11 +514,38 @@ void BoardHal::syncRtcFromSystem()
     }
 }
 
+void BoardHal::requestRtcSyncFromSystem()
+{
+    s_rtc_sync_req.store(true);
+}
+
+void BoardHal::setInitialSteps(uint32_t steps, int ymd)
+{
+    if (!s_state_mux || s_steps_inited.exchange(true)) return;
+    int today = currentYmd();
+    xSemaphoreTake(s_state_mux, portMAX_DELAY);
+    if (today == 0 || ymd == 0 || ymd == today) {
+        s_imu_data.steps = steps;
+        s_last_saved_steps = steps;
+        s_steps_ymd.store(today != 0 ? today : ymd);
+    } else {
+        s_imu_data.steps = 0;
+        s_last_saved_steps = 0;
+        s_steps_ymd.store(today);
+    }
+    xSemaphoreGive(s_state_mux);
+}
+
 void BoardHal::resetSteps()
 {
+    if (!s_state_mux) return;
+    int today = currentYmd();
     xSemaphoreTake(s_state_mux, portMAX_DELAY);
     s_imu_data.steps = 0;
+    s_last_saved_steps = 0;
+    if (today != 0) s_steps_ymd.store(today);
     xSemaphoreGive(s_state_mux);
+    ConfigStore::instance().saveSteps(0, s_steps_ymd.load());
 }
 
 void BoardHal::resetPeakG()
@@ -633,12 +676,34 @@ std::vector<I2cDeviceEntry> BoardHal::scanI2cBus()
 
     xSemaphoreTake(s_i2c_mux, portMAX_DELAY);
     for (uint8_t addr = 0x08; addr <= 0x77; ++addr) {
-        if (i2c_master_probe(bus, addr, 25) == ESP_OK) {
+        if (i2c_master_probe(bus, addr, 15) == ESP_OK) {
             found.push_back({addr, knownI2cName(addr)});
         }
     }
     xSemaphoreGive(s_i2c_mux);
+
+    xSemaphoreTake(s_state_mux, portMAX_DELAY);
+    s_last_i2c_scan = found;
+    xSemaphoreGive(s_state_mux);
     return found;
+}
+
+void BoardHal::requestAsyncI2cScan()
+{
+    s_i2c_scan_req.store(true);
+}
+
+bool BoardHal::isI2cScanning() const
+{
+    return s_i2c_scanning.load() || s_i2c_scan_req.load();
+}
+
+std::vector<I2cDeviceEntry> BoardHal::getLastI2cScan() const
+{
+    xSemaphoreTake(s_state_mux, portMAX_DELAY);
+    auto copy = s_last_i2c_scan;
+    xSemaphoreGive(s_state_mux);
+    return copy;
 }
 
 void BoardHal::setButtonCallback(ButtonCallback cb)
@@ -697,8 +762,11 @@ void BoardHal::pollPmu()
 void BoardHal::pollImu(int64_t now_us)
 {
     if (!s_imu_ok) return;
-    static float prev_mag = 1.0f;
-    static int64_t last_step_us = 0;
+    // Dynamic EWMA pedometer state (25 Hz polling)
+    static float s_mag_avg = 1.0f;
+    static bool s_in_peak = false;
+    static int64_t s_last_step_us = 0;
+    static int s_rhythm_pending = 0;
     static int64_t last_shake_us = 0;
     static int shake_count = 0;
     static bool was_tilted_away = true;
@@ -719,12 +787,39 @@ void BoardHal::pollImu(int64_t now_us)
     float roll  = std::atan2(ay_g, az_g) * 57.29578f;
 
     bool haptic_quiet = (now_us < s_haptic_quiet_until_us.load());
-    bool step_detected = false;
-    if (!haptic_quiet && prev_mag <= 1.28f && mag > 1.28f && (now_us - last_step_us) > 340000) {
-        last_step_us = now_us;
-        step_detected = true;
+
+    // Dynamic EWMA step detector: tracks gravity baseline, requires peak > +0.14g then trough < -0.08g,
+    // 260..1200 ms cadence, and a 3-step rhythmic latch so random wrist flicks are ignored.
+    s_mag_avg = 0.92f * s_mag_avg + 0.08f * mag;
+    float dyn = mag - s_mag_avg;
+    uint32_t steps_to_add = 0;
+
+    if (!haptic_quiet) {
+        if (s_rhythm_pending > 0 && (now_us - s_last_step_us) > 1600000LL) {
+            s_rhythm_pending = 0;
+        }
+        if (!s_in_peak && dyn > 0.14f) {
+            s_in_peak = true;
+        } else if (s_in_peak && dyn < -0.08f) {
+            s_in_peak = false;
+            int64_t dt = now_us - s_last_step_us;
+            if (dt >= 260000LL) {
+                if (dt <= 1200000LL) {
+                    s_rhythm_pending++;
+                    if (s_rhythm_pending == 3) {
+                        steps_to_add = 3; // Latch confirmed walking rhythm!
+                    } else if (s_rhythm_pending > 3) {
+                        steps_to_add = 1;
+                    }
+                } else {
+                    s_rhythm_pending = 1;
+                }
+                s_last_step_us = now_us;
+            }
+        }
+    } else {
+        s_in_peak = false;
     }
-    prev_mag = mag;
 
     // Optional double-shake gesture (disabled by default; true g threshold > 3.2g + haptic suppression)
     if (!haptic_quiet && s_double_shake_en.load() && mag > 3.2f && (now_us - last_shake_us) > 180000) {
@@ -752,6 +847,10 @@ void BoardHal::pollImu(int64_t now_us)
         was_tilted_away = false;
     }
 
+    uint32_t save_steps_val = 0;
+    int save_steps_day = 0;
+    bool need_save_steps = false;
+
     xSemaphoreTake(s_state_mux, portMAX_DELAY);
     s_imu_raw_pitch = pitch;
     s_imu_raw_roll  = roll;
@@ -766,8 +865,25 @@ void BoardHal::pollImu(int64_t now_us)
     s_imu_data.roll  = roll  - s_imu_roll_off;
     s_imu_data.magnitude_g = mag;
     if (mag > s_imu_data.peak_g) s_imu_data.peak_g = mag;
-    if (step_detected) s_imu_data.steps++;
+    if (steps_to_add > 0) {
+        s_imu_data.steps += steps_to_add;
+        if (s_imu_data.steps >= s_last_saved_steps + 25) {
+            s_last_saved_steps = s_imu_data.steps;
+            save_steps_val = s_imu_data.steps;
+            save_steps_day = s_steps_ymd.load();
+            need_save_steps = true;
+        }
+    }
     xSemaphoreGive(s_state_mux);
+
+    if (need_save_steps) {
+        int today = currentYmd();
+        if (today != 0) {
+            s_steps_ymd.store(today);
+            save_steps_day = today;
+        }
+        ConfigStore::instance().saveSteps(save_steps_val, save_steps_day);
+    }
 }
 
 void BoardHal::pollButtons(int64_t now_us)
@@ -841,6 +957,25 @@ void BoardHal::sensorTaskLoop()
 
         if ((pmu_div++ % 20) == 0) {
             pollPmu();
+            // Midnight daily-step auto-reset check
+            int today = currentYmd();
+            int prev_day = s_steps_ymd.load();
+            if (today != 0 && prev_day != 0 && today != prev_day) {
+                s_steps_ymd.store(today);
+                resetSteps();
+            } else if (today != 0 && prev_day == 0) {
+                s_steps_ymd.store(today);
+            }
+        }
+
+        if (s_rtc_sync_req.exchange(false)) {
+            syncRtcFromSystem();
+        }
+
+        if (s_i2c_scan_req.exchange(false)) {
+            s_i2c_scanning.store(true);
+            scanI2cBus();
+            s_i2c_scanning.store(false);
         }
 
         // Auto-sleep check

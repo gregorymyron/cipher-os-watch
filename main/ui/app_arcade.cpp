@@ -21,14 +21,14 @@ lv_obj_t *s_tab_btns[3] = {};
 lv_obj_t *s_views[3] = {};
 
 // === GAME 0: NEON BREAKER ===
-constexpr int ARENA_W = 386;
-constexpr int ARENA_H = 310;
+constexpr int ARENA_W = 378;
+constexpr int ARENA_H = 294;
 constexpr int BRICK_ROWS = 4;
 constexpr int BRICK_COLS = 7;
-constexpr int BRICK_W = 48;
+constexpr int BRICK_W = 47;
 constexpr int BRICK_H = 18;
 constexpr int BRICK_GAP = 5;
-constexpr int PADDLE_W = 84;
+constexpr int PADDLE_W = 86;
 constexpr int PADDLE_H = 14;
 constexpr int BALL_SZ = 14;
 
@@ -42,7 +42,7 @@ lv_obj_t *s_overlay_lbl = nullptr;
 bool s_brick_alive[BRICK_ROWS][BRICK_COLS] = {};
 float s_pad_x = (ARENA_W - PADDLE_W) * 0.5f;
 float s_ball_x = ARENA_W * 0.5f;
-float s_ball_y = 240.0f;
+float s_ball_y = 225.0f;
 float s_vx = 4.2f;
 float s_vy = -4.6f;
 int s_score = 0;
@@ -81,7 +81,7 @@ constexpr float SIMON_FREQ[4]    = {523.25f, 659.25f, 783.99f, 987.77f};
 void updateBreakerHud()
 {
     if (!s_hud) return;
-    lv_label_set_text_fmt(s_hud, "SCORE:%d  BEST:%d  LIVES:%d  LV:%d", s_score, s_high, s_lives, s_level);
+    lv_label_set_text_fmt(s_hud, "SCORE %d  |  BEST %d  |  HP %d", s_score, s_high, s_lives);
 }
 
 void resetBricks()
@@ -97,7 +97,7 @@ void resetBricks()
 void resetBall()
 {
     s_ball_x = s_pad_x + PADDLE_W * 0.5f;
-    s_ball_y = ARENA_H - 48.0f;
+    s_ball_y = ARENA_H - 46.0f;
     float spd = 4.2f + (s_level - 1) * 0.6f;
     s_vx = (s_score % 2 == 0) ? spd : -spd;
     s_vy = -spd * 1.1f;
@@ -151,7 +151,7 @@ void onArenaTouch(lv_event_t *e)
         lv_point_t pt = {};
         lv_indev_get_point(indev, &pt);
         s_touch_drag = true;
-        s_pad_x = std::clamp(static_cast<float>(pt.x - 12 - PADDLE_W / 2), 4.0f,
+        s_pad_x = std::clamp(static_cast<float>(pt.x - SAFE_SIDE - PADDLE_W / 2), 4.0f,
                              static_cast<float>(ARENA_W - PADDLE_W - 4));
     } else if (code == LV_EVENT_RELEASED) {
         s_touch_drag = false;
@@ -167,8 +167,8 @@ void onReflexTap(lv_event_t *)
         s_rfx_go_us = now + static_cast<int64_t>(delay_ms) * 1000LL;
         lv_obj_set_style_bg_color(s_rfx_pad, lv_color_hex(0x3B0914), LV_PART_MAIN);
         lv_obj_set_style_border_color(s_rfx_pad, lv_color_hex(COL_RED), LV_PART_MAIN);
-        lv_label_set_text(s_rfx_title, "WAIT FOR GREEN...");
-        lv_label_set_text(s_rfx_sub, "Don't flinch!");
+        lv_label_set_text(s_rfx_title, "WAIT...");
+        lv_label_set_text(s_rfx_sub, "Tap when screen turns GREEN");
         BoardHal::instance().haptic(HapticPattern::Click);
     } else if (s_rfx_state == ReflexState::Waiting) {
         s_rfx_state = ReflexState::Result;
@@ -190,7 +190,7 @@ void onReflexTap(lv_event_t *)
         lv_obj_set_style_border_color(s_rfx_pad, lv_color_hex(COL_CYAN), LV_PART_MAIN);
         lv_label_set_text_fmt(s_rfx_title, "%d ms", ms);
         lv_label_set_text_fmt(s_rfx_sub, "%s  |  BEST: %d ms\nTap to play again",
-                              new_rec ? "NEW RECORD!" : (ms < 230 ? "CYBORG REFLEXES!" : "NICE!"),
+                              new_rec ? "NEW RECORD!" : (ms < 230 ? "CYBORG!" : "NICE!"),
                               s_rfx_best_ms);
         BoardHal::instance().haptic(HapticPattern::Success);
         AudioEngine::instance().playBeepAsync(new_rec ? 1174.0f : 880.0f, 80);
@@ -212,7 +212,7 @@ void startSimonRound()
     s_simon_lit_pad = -1;
     s_simon_next_us = esp_timer_get_time() + 450000LL;
     if (s_simon_hud) {
-        lv_label_set_text_fmt(s_simon_hud, "LEVEL %zu  |  WATCH...  (BEST %d)", s_simon_seq.size(), s_simon_best);
+        lv_label_set_text_fmt(s_simon_hud, "LV %zu  -  WATCH  (BEST %d)", s_simon_seq.size(), s_simon_best);
     }
 }
 
@@ -243,9 +243,7 @@ void onSimonPadTap(lv_event_t *e)
                 s_simon_best = cleared;
                 saveHighScores();
             }
-            if (s_simon_hud) {
-                lv_label_set_text_fmt(s_simon_hud, "NICE! NEXT LEVEL...  (BEST %d)", s_simon_best);
-            }
+            if (s_simon_hud) lv_label_set_text_fmt(s_simon_hud, "NICE!  (BEST %d)", s_simon_best);
             startSimonRound();
         }
     } else {
@@ -253,7 +251,7 @@ void onSimonPadTap(lv_event_t *e)
         BoardHal::instance().haptic(HapticPattern::Error);
         AudioEngine::instance().playBeepAsync(180.0f, 180);
         if (s_simon_hud) {
-            lv_label_set_text_fmt(s_simon_hud, "GAME OVER AT LV.%zu  |  BEST %d", s_simon_seq.size(), s_simon_best);
+            lv_label_set_text_fmt(s_simon_hud, "OVER LV.%zu  |  BEST %d", s_simon_seq.size(), s_simon_best);
         }
     }
 }
@@ -264,15 +262,13 @@ void switchGame(int idx)
     s_running = false;
     s_simon_playing = false;
     s_simon_showing = false;
+    const uint32_t cols[3] = {COL_RED, COL_GREEN, COL_CYAN};
     for (int i = 0; i < 3; ++i) {
         if (s_views[i]) {
             if (i == idx) lv_obj_remove_flag(s_views[i], LV_OBJ_FLAG_HIDDEN);
             else lv_obj_add_flag(s_views[i], LV_OBJ_FLAG_HIDDEN);
         }
-        if (s_tab_btns[i]) {
-            lv_obj_set_style_bg_color(s_tab_btns[i], lv_color_hex(i == idx ? 0x16293D : COL_CARD_ALT), LV_PART_MAIN);
-            lv_obj_set_style_border_width(s_tab_btns[i], i == idx ? 2 : 1, LV_PART_MAIN);
-        }
+        setTabActive(s_tab_btns[i], i == idx, cols[i]);
     }
 }
 
@@ -292,7 +288,7 @@ void gameTick(lv_timer_t *)
         s_rfx_go_us = now;
         lv_obj_set_style_bg_color(s_rfx_pad, lv_color_hex(0x00C853), LV_PART_MAIN);
         lv_obj_set_style_border_color(s_rfx_pad, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-        lv_label_set_text(s_rfx_title, "TAP NOW!!");
+        lv_label_set_text(s_rfx_title, "TAP NOW!");
         lv_label_set_text(s_rfx_sub, "GO! GO! GO!");
         BoardHal::instance().hapticPulseMs(35);
         AudioEngine::instance().playBeepAsync(1046.0f, 55);
@@ -307,9 +303,7 @@ void gameTick(lv_timer_t *)
                 s_simon_play_idx++;
                 if (s_simon_play_idx >= static_cast<int>(s_simon_seq.size())) {
                     s_simon_showing = false;
-                    if (s_simon_hud) {
-                        lv_label_set_text_fmt(s_simon_hud, "LEVEL %zu  |  YOUR TURN!", s_simon_seq.size());
-                    }
+                    if (s_simon_hud) lv_label_set_text_fmt(s_simon_hud, "LV %zu  -  YOUR TURN!", s_simon_seq.size());
                 } else {
                     s_simon_next_us = now + 220000LL;
                 }
@@ -330,7 +324,6 @@ void gameTick(lv_timer_t *)
 
     if (s_game_mode != 0 || !s_arena || !s_paddle || !s_ball) return;
 
-    // Breaker Tick
     if (!s_touch_drag) {
         auto im = BoardHal::instance().getImu();
         if (std::fabs(im.roll) > 2.0f) {
@@ -381,7 +374,7 @@ void gameTick(lv_timer_t *)
             if (!s_brick_alive[r][c]) continue;
             alive_cnt++;
             if (hit_brick) continue;
-            int bx = 10 + c * (BRICK_W + BRICK_GAP);
+            int bx = 8 + c * (BRICK_W + BRICK_GAP);
             int by = 14 + r * (BRICK_H + BRICK_GAP);
             if (s_ball_x + BALL_SZ >= bx && s_ball_x <= bx + BRICK_W &&
                 s_ball_y + BALL_SZ >= by && s_ball_y <= by + BRICK_H) {
@@ -419,7 +412,7 @@ void gameTick(lv_timer_t *)
             s_running = false;
             saveHighScores();
             if (s_overlay_lbl) {
-                lv_label_set_text_fmt(s_overlay_lbl, "GAME OVER  |  SCORE %d\nTAP TO PLAY AGAIN", s_score);
+                lv_label_set_text_fmt(s_overlay_lbl, "GAME OVER\nSCORE %d\nTAP TO PLAY", s_score);
                 lv_obj_remove_flag(s_overlay_lbl, LV_OBJ_FLAG_HIDDEN);
             }
         } else {
@@ -466,28 +459,28 @@ AppScreen buildArcadeApp(lv_obj_t *parent)
     lv_obj_set_size(root, SCREEN_W, BODY_H);
     lv_obj_set_style_bg_color(root, lv_color_hex(COL_BG), LV_PART_MAIN);
     lv_obj_set_style_border_width(root, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(root, 10, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(root, SAFE_SIDE, LV_PART_MAIN);
+    lv_obj_set_style_pad_ver(root, 6, LV_PART_MAIN);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
 
-    // 3-Game Switcher Row
     const char *tab_names[3] = {"BREAKER", "REFLEX", "SIMON"};
     const uint32_t tab_cols[3] = {COL_RED, COL_GREEN, COL_CYAN};
     for (int i = 0; i < 3; ++i) {
-        s_tab_btns[i] = makeButton(root, tab_names[i], 124, 34, tab_cols[i], COL_CARD_ALT, &lv_font_montserrat_14);
-        lv_obj_set_pos(s_tab_btns[i], i * 133, 0);
+        s_tab_btns[i] = makeButton(root, tab_names[i], 122, 44, tab_cols[i], COL_CARD, fontCaption());
+        lv_obj_set_pos(s_tab_btns[i], i * 130, 0);
         lv_obj_add_event_cb(s_tab_btns[i], onTabClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<intptr_t>(i)));
     }
 
     // === VIEW 0: NEON BREAKER ===
     s_views[0] = lv_obj_create(root);
-    lv_obj_set_size(s_views[0], SCREEN_W - 20, BODY_H - 60);
-    lv_obj_set_pos(s_views[0], 0, 40);
+    lv_obj_set_size(s_views[0], CONTENT_W, BODY_H - 58);
+    lv_obj_set_pos(s_views[0], 0, 50);
     lv_obj_set_style_bg_opa(s_views[0], LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_views[0], 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(s_views[0], 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_views[0], LV_OBJ_FLAG_SCROLLABLE);
 
-    s_hud = makeLabel(s_views[0], "SCORE:0  BEST:0  LIVES:3  LV:1", &lv_font_montserrat_14, COL_GREEN);
+    s_hud = makeLabel(s_views[0], "SCORE 0  |  BEST 0  |  HP 3", fontCaption(), COL_GREEN);
     lv_obj_align(s_hud, LV_ALIGN_TOP_MID, 0, 0);
 
     s_arena = lv_obj_create(s_views[0]);
@@ -507,7 +500,7 @@ AppScreen buildArcadeApp(lv_obj_t *parent)
         for (int c = 0; c < BRICK_COLS; ++c) {
             lv_obj_t *br = lv_obj_create(s_arena);
             lv_obj_set_size(br, BRICK_W, BRICK_H);
-            lv_obj_set_pos(br, 10 + c * (BRICK_W + BRICK_GAP), 14 + r * (BRICK_H + BRICK_GAP));
+            lv_obj_set_pos(br, 8 + c * (BRICK_W + BRICK_GAP), 14 + r * (BRICK_H + BRICK_GAP));
             lv_obj_set_style_bg_color(br, lv_color_hex(row_cols[r]), LV_PART_MAIN);
             lv_obj_set_style_border_width(br, 0, LV_PART_MAIN);
             lv_obj_set_style_radius(br, 4, LV_PART_MAIN);
@@ -533,24 +526,23 @@ AppScreen buildArcadeApp(lv_obj_t *parent)
     lv_obj_set_style_radius(s_ball, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_clear_flag(s_ball, LV_OBJ_FLAG_CLICKABLE);
 
-    s_overlay_lbl = makeLabel(s_arena, "NEON BREAKER\nTILT WRIST OR DRAG\nTAP TO START!",
-                              &lv_font_montserrat_18, COL_TEXT);
+    s_overlay_lbl = makeLabel(s_arena, "NEON BREAKER\nTilt wrist or drag\nTAP TO START!", fontBtn(), COL_TEXT);
     lv_obj_set_style_text_align(s_overlay_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_center(s_overlay_lbl);
     lv_obj_clear_flag(s_overlay_lbl, LV_OBJ_FLAG_CLICKABLE);
 
-    // === VIEW 1: MILLISECOND REFLEX TIMER ===
+    // === VIEW 1: REFLEX TIMER ===
     s_views[1] = lv_obj_create(root);
-    lv_obj_set_size(s_views[1], SCREEN_W - 20, BODY_H - 60);
-    lv_obj_set_pos(s_views[1], 0, 40);
+    lv_obj_set_size(s_views[1], CONTENT_W, BODY_H - 58);
+    lv_obj_set_pos(s_views[1], 0, 50);
     lv_obj_set_style_bg_opa(s_views[1], LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_views[1], 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(s_views[1], 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_views[1], LV_OBJ_FLAG_SCROLLABLE);
 
     s_rfx_pad = lv_obj_create(s_views[1]);
-    lv_obj_set_size(s_rfx_pad, SCREEN_W - 36, 316);
-    lv_obj_align(s_rfx_pad, LV_ALIGN_CENTER, 0, 4);
+    lv_obj_set_size(s_rfx_pad, CONTENT_W - 16, 300);
+    lv_obj_align(s_rfx_pad, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_bg_color(s_rfx_pad, lv_color_hex(0x0B1524), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_rfx_pad, lv_color_hex(COL_GREEN), LV_PART_MAIN);
     lv_obj_set_style_border_width(s_rfx_pad, 2, LV_PART_MAIN);
@@ -559,36 +551,36 @@ AppScreen buildArcadeApp(lv_obj_t *parent)
     lv_obj_add_flag(s_rfx_pad, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_rfx_pad, onReflexTap, LV_EVENT_PRESSED, nullptr);
 
-    s_rfx_title = makeLabel(s_rfx_pad, "REFLEX TEST", &lv_font_montserrat_36, COL_TEXT);
+    s_rfx_title = makeLabel(s_rfx_pad, "REFLEX", fontHeroSm(), COL_TEXT);
     lv_obj_align(s_rfx_title, LV_ALIGN_CENTER, 0, -24);
     lv_obj_clear_flag(s_rfx_title, LV_OBJ_FLAG_CLICKABLE);
 
     char rbuf[72];
     if (s_rfx_best_ms > 0) std::snprintf(rbuf, sizeof(rbuf), "BEST: %d ms\nTap anywhere to start!", s_rfx_best_ms);
-    else std::snprintf(rbuf, sizeof(rbuf), "Tap to start -> tap instantly on GREEN!");
-    s_rfx_sub = makeLabel(s_rfx_pad, rbuf, &lv_font_montserrat_16, COL_MUTED);
+    else std::snprintf(rbuf, sizeof(rbuf), "Tap to start -> tap on GREEN!");
+    s_rfx_sub = makeLabel(s_rfx_pad, rbuf, fontBody(), COL_MUTED);
     lv_obj_set_style_text_align(s_rfx_sub, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_align(s_rfx_sub, LV_ALIGN_CENTER, 0, 46);
+    lv_obj_align(s_rfx_sub, LV_ALIGN_CENTER, 0, 44);
     lv_obj_clear_flag(s_rfx_sub, LV_OBJ_FLAG_CLICKABLE);
 
-    // === VIEW 2: CYBER SIMON SAYS ===
+    // === VIEW 2: CYBER SIMON ===
     s_views[2] = lv_obj_create(root);
-    lv_obj_set_size(s_views[2], SCREEN_W - 20, BODY_H - 60);
-    lv_obj_set_pos(s_views[2], 0, 40);
+    lv_obj_set_size(s_views[2], CONTENT_W, BODY_H - 58);
+    lv_obj_set_pos(s_views[2], 0, 50);
     lv_obj_set_style_bg_opa(s_views[2], LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_views[2], 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(s_views[2], 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_views[2], LV_OBJ_FLAG_SCROLLABLE);
 
-    s_simon_hud = makeLabel(s_views[2], "CYBER SIMON  |  TAP START", &lv_font_montserrat_14, COL_CYAN);
+    s_simon_hud = makeLabel(s_views[2], "SIMON  -  TAP START", fontCaption(), COL_CYAN);
     lv_obj_align(s_simon_hud, LV_ALIGN_TOP_MID, 0, 0);
 
     for (int i = 0; i < 4; ++i) {
         int col = i % 2;
         int row = i / 2;
         lv_obj_t *pad = lv_button_create(s_views[2]);
-        lv_obj_set_size(pad, 178, 118);
-        lv_obj_set_pos(pad, 12 + col * 188, 28 + row * 128);
+        lv_obj_set_size(pad, 174, 112);
+        lv_obj_set_pos(pad, 10 + col * 186, 28 + row * 122);
         lv_obj_set_style_bg_color(pad, lv_color_hex(SIMON_DIM[i]), LV_PART_MAIN);
         lv_obj_set_style_border_color(pad, lv_color_hex(SIMON_LIT[i]), LV_PART_MAIN);
         lv_obj_set_style_border_width(pad, 2, LV_PART_MAIN);
@@ -598,8 +590,8 @@ AppScreen buildArcadeApp(lv_obj_t *parent)
         s_simon_pads[i] = pad;
     }
 
-    s_simon_btn = makeButton(s_views[2], "START SIMON", 220, 44, COL_GREEN, 0x0A2418, &lv_font_montserrat_16);
-    lv_obj_align(s_simon_btn, LV_ALIGN_BOTTOM_MID, 0, -6);
+    s_simon_btn = makeButton(s_views[2], "START SIMON", 220, 48, COL_GREEN, 0x0A2418, fontBody());
+    lv_obj_align(s_simon_btn, LV_ALIGN_BOTTOM_MID, 0, -4);
     lv_obj_add_event_cb(s_simon_btn, onSimonStart, LV_EVENT_CLICKED, nullptr);
 
     updateBreakerHud();

@@ -72,6 +72,7 @@ public:
     esp_err_t stopSniffer();
     void setSnifferChannel(uint8_t ch, bool hop);
     SnifferStats getSnifferStats() const;
+    std::vector<std::string> getRecentProbes() const;
 
     // Quick TCP port reachability probe (returns RTT ms, or -1 if closed/unreachable)
     int probeTcpPort(const std::string &host, uint16_t port, int timeout_ms = 1200);

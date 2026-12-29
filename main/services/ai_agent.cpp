@@ -63,12 +63,18 @@ bool isHttpsUrl(const std::string &url)
     return url.rfind("https://", 0) == 0;
 }
 
+struct SyncResult {
+    SemaphoreHandle_t done_sem = nullptr;
+    std::string reply;
+    std::string err;
+    SyncResult() { done_sem = xSemaphoreCreateBinary(); }
+    ~SyncResult() { if (done_sem) vSemaphoreDelete(done_sem); }
+};
+
 struct AsyncJob {
     bool is_voice = false;
     std::string text;
-    SemaphoreHandle_t done_sem = nullptr;
-    std::string *out_reply = nullptr;
-    std::string *out_err = nullptr;
+    std::shared_ptr<SyncResult> sync_res;
 };
 
 void aiWorkerLoop(void *)
@@ -124,13 +130,15 @@ void aiWorkerLoop(void *)
             reply = ai.querySync(prompt, &err);
         }
 
-        if (job->out_reply) *job->out_reply = std::move(reply);
-        if (job->out_err) *job->out_err = std::move(err);
-        SemaphoreHandle_t sem = job->done_sem;
+        auto res = job->sync_res;
         delete job;
         job = nullptr;
+        if (res) {
+            res->reply = std::move(reply);
+            res->err = std::move(err);
+            if (res->done_sem) xSemaphoreGive(res->done_sem);
+        }
         s_busy.store(false);
-        if (sem) xSemaphoreGive(sem);
     }
 }
 
@@ -518,24 +526,20 @@ std::string AiAgent::querySync(const std::string &prompt, std::string *err_out)
         if (err_out) *err_out = "GHOST AI is busy — try again in a moment.";
         return {};
     }
-    SemaphoreHandle_t done = xSemaphoreCreateBinary();
-    std::string reply;
-    std::string err;
-    auto *job = new AsyncJob{false, prompt, done, &reply, &err};
+    auto res = std::make_shared<SyncResult>();
+    auto *job = new AsyncJob{false, prompt, res};
     if (xQueueSend(s_job_q, &job, pdMS_TO_TICKS(100)) != pdTRUE) {
         delete job;
-        vSemaphoreDelete(done);
         s_busy.store(false);
         if (err_out) *err_out = "GHOST queue full";
         return {};
     }
-    if (xSemaphoreTake(done, pdMS_TO_TICKS(45000)) != pdTRUE) {
+    if (!res->done_sem || xSemaphoreTake(res->done_sem, pdMS_TO_TICKS(45000)) != pdTRUE) {
         if (err_out) *err_out = "GHOST timed out";
-    } else if (err_out) {
-        *err_out = err;
+        return {};
     }
-    vSemaphoreDelete(done);
-    return reply;
+    if (err_out) *err_out = res->err;
+    return res->reply;
 }
 
 std::string AiAgent::querySyncInternal(const std::string &prompt, std::string *err_out)
@@ -608,7 +612,7 @@ esp_err_t AiAgent::sendTextAsync(const std::string &prompt)
 {
     if (prompt.empty() || !s_job_q || s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
     setState(AiState::Thinking, "GHOST THINKING...");
-    auto *job = new AsyncJob{false, prompt, nullptr, nullptr, nullptr};
+    auto *job = new AsyncJob{false, prompt, nullptr};
     if (xQueueSend(s_job_q, &job, 0) != pdTRUE) {
         delete job;
         s_busy.store(false);
@@ -643,7 +647,7 @@ esp_err_t AiAgent::stopVoiceAndQueryAsync()
     }
     if (!s_job_q || s_busy.exchange(true)) return ESP_ERR_INVALID_STATE;
     setState(AiState::Transcribing, "PROCESSING AUDIO...");
-    auto *job = new AsyncJob{true, "", nullptr, nullptr, nullptr};
+    auto *job = new AsyncJob{true, "", nullptr};
     if (xQueueSend(s_job_q, &job, 0) != pdTRUE) {
         delete job;
         (void)AudioEngine::instance().stopVoiceCaptureAsWav();

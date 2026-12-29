@@ -32,7 +32,7 @@ httpd_handle_t s_server = nullptr;
 
 static const char INDEX_HTML[] = R"HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CIPHER//OS v2.0 Command Deck</title>
+<title>CIPHER//OS v3.0.0 Command Deck</title>
 <style>
 :root{--bg:#06090f;--card:#0e1520;--bdr:#1e2d40;--cyn:#00f0ff;--grn:#00ff88;--amb:#ffb000;--red:#ff2a55;--pur:#b86bff;--txt:#e6f1ff;--mut:#7c90a8}
 *{box-sizing:border-box;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -70,7 +70,7 @@ th{color:var(--cyn);font-size:11px}
 .tag.up{color:var(--grn);border-color:var(--grn)}
 .tag.loc{color:var(--amb);border-color:var(--amb)}
 </style></head><body>
-<h1><span>CIPHER//OS v2.4.0</span><span class="badge" id="hdr">ONLINE</span></h1>
+<h1><span>CIPHER//OS v3.0.0</span><span class="badge" id="hdr">ONLINE</span></h1>
 <div id="toast" class="toast"></div>
 <div class="tabs">
   <div class="tab active" onclick="showTab('tele',this)">TELEMETRY</div>
@@ -692,12 +692,6 @@ esp_err_t WebPortal::start()
         err = httpd_start(&s_server, &cfg);
     }
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "httpd_start(4.5K int) failed: %s — retrying 8K PSRAM", esp_err_to_name(err));
-        cfg.stack_size = 8192;
-        cfg.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
-        err = httpd_start(&s_server, &cfg);
-    }
-    if (err != ESP_OK) {
         ESP_LOGE(TAG, "httpd_start failed: %s (free int=%u KB)",
                  esp_err_to_name(err),
                  static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
@@ -725,7 +719,7 @@ esp_err_t WebPortal::start()
     reg("/api/ota",              HTTP_POST, handleOtaUpload);
     reg("/api/reboot",           HTTP_POST, handleReboot);
 
-    ESP_LOGI(TAG, "Cyberdeck Web Command Deck v2.4.0 running on port 80");
+    ESP_LOGI(TAG, "Cyberdeck Web Command Deck v3.0.0 running on port 80");
     return ESP_OK;
 }
 

@@ -239,11 +239,14 @@ void ConfigStore::applyRuntimeSettings()
     tzset();
 
     auto &hal = BoardHal::instance();
-    hal.setBrightness(c->brightness);
+    if (hal.getBrightness() != c->brightness) {
+        hal.setBrightness(c->brightness);
+    }
     hal.setSleepTimeoutSec(c->sleep_timeout_sec);
     hal.setWristWakeEnabled(c->wrist_wake);
     hal.setDoubleShakeEnabled(c->shake_to_ai);
     hal.setImuCalibrationOffsets(c->imu_pitch_offset, c->imu_roll_offset);
+    hal.setInitialSteps(c->daily_steps, c->steps_ymd);
 }
 
 OsConfig ConfigStore::get() const
@@ -262,6 +265,18 @@ void ConfigStore::update(const OsConfig &cfg)
     save();
 }
 
+void ConfigStore::saveSteps(uint32_t steps, int ymd)
+{
+    if (!s_mux) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    s_cfg.daily_steps = steps;
+    s_cfg.steps_ymd = ymd;
+    xSemaphoreGive(s_mux);
+    if (s_save_sem) {
+        xSemaphoreGive(s_save_sem);
+    }
+}
+
 bool ConfigStore::hasWifiSsid() const
 {
     if (!s_mux) return false;
@@ -276,6 +291,60 @@ bool ConfigStore::isDeauthIdsAlertEnabled() const
     if (!s_mux) return false;
     xSemaphoreTake(s_mux, portMAX_DELAY);
     bool res = s_cfg.deauth_ids_alert;
+    xSemaphoreGive(s_mux);
+    return res;
+}
+
+bool ConfigStore::isWeatherFahrenheit() const
+{
+    if (!s_mux) return true;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    bool res = s_cfg.weather_fahrenheit;
+    xSemaphoreGive(s_mux);
+    return res;
+}
+
+bool ConfigStore::isTtsEnabled() const
+{
+    if (!s_mux) return false;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    bool res = s_cfg.tts_enabled;
+    xSemaphoreGive(s_mux);
+    return res;
+}
+
+int ConfigStore::getWatchfaceIdx() const
+{
+    if (!s_mux) return 0;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    int res = s_cfg.watchface_idx;
+    xSemaphoreGive(s_mux);
+    return res;
+}
+
+int ConfigStore::getPetXp() const
+{
+    if (!s_mux) return 0;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    int res = s_cfg.pet_xp;
+    xSemaphoreGive(s_mux);
+    return res;
+}
+
+int ConfigStore::getPetPets() const
+{
+    if (!s_mux) return 0;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    int res = s_cfg.pet_pets;
+    xSemaphoreGive(s_mux);
+    return res;
+}
+
+std::string ConfigStore::getLlmModel() const
+{
+    if (!s_mux) return {};
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    std::string res = s_cfg.llm_model;
     xSemaphoreGive(s_mux);
     return res;
 }
@@ -298,6 +367,15 @@ std::string ConfigStore::getWebhookUrl() const
     std::string u = s_cfg.webhook_url;
     xSemaphoreGive(s_mux);
     return u;
+}
+
+std::vector<TotpAccount> ConfigStore::getTotpAccounts() const
+{
+    if (!s_mux) return {};
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    auto copy = s_cfg.totp_accounts;
+    xSemaphoreGive(s_mux);
+    return copy;
 }
 
 std::string ConfigStore::toJson(bool mask_secrets) const
@@ -345,6 +423,8 @@ std::string ConfigStore::toJson(bool mask_secrets) const
     cJSON_AddBoolToObject(root, "weather_fahrenheit", c.weather_fahrenheit);
     cJSON_AddNumberToObject(root, "imu_pitch_offset", c.imu_pitch_offset);
     cJSON_AddNumberToObject(root, "imu_roll_offset", c.imu_roll_offset);
+    cJSON_AddNumberToObject(root, "daily_steps", static_cast<double>(c.daily_steps));
+    cJSON_AddNumberToObject(root, "steps_ymd", c.steps_ymd);
     cJSON_AddNumberToObject(root, "arcade_high_score", c.arcade_high_score);
     cJSON_AddNumberToObject(root, "reflex_best_ms", c.reflex_best_ms);
     cJSON_AddNumberToObject(root, "simon_best_lvl", c.simon_best_lvl);
@@ -436,6 +516,12 @@ bool ConfigStore::applyJson(const std::string &json_str)
     readBool(root, "weather_fahrenheit", s_cfg.weather_fahrenheit);
     readFloat(root, "imu_pitch_offset", s_cfg.imu_pitch_offset);
     readFloat(root, "imu_roll_offset", s_cfg.imu_roll_offset);
+    {
+        int ds = static_cast<int>(s_cfg.daily_steps);
+        readInt(root, "daily_steps", ds);
+        if (ds >= 0) s_cfg.daily_steps = static_cast<uint32_t>(ds);
+    }
+    readInt(root, "steps_ymd", s_cfg.steps_ymd);
     readInt(root, "arcade_high_score", s_cfg.arcade_high_score);
     readInt(root, "reflex_best_ms", s_cfg.reflex_best_ms);
     readInt(root, "simon_best_lvl", s_cfg.simon_best_lvl);

@@ -44,8 +44,12 @@ void onFileItemClick(lv_event_t *e)
     const std::string &path = s_files[idx];
 
     if (path.size() > 4 && path.substr(path.size() - 4) == ".wav") {
-        lv_label_set_text_fmt(s_preview_lbl, "PLAYING AUDIO:\n%s", path.c_str());
-        AudioEngine::instance().playWavFile(path);
+        lv_label_set_text_fmt(s_preview_lbl, "Playing audio:\n%s", path.c_str());
+        if (AudioEngine::instance().playWavFileAsync(path, false) == ESP_OK) {
+            UiManager::instance().showToast("Playing WAV...", COL_GREEN);
+        } else {
+            UiManager::instance().showToast("Audio busy", COL_AMBER);
+        }
         return;
     }
 
@@ -54,18 +58,18 @@ void onFileItemClick(lv_event_t *e)
         lv_label_set_text(s_preview_lbl, "Cannot open file.");
         return;
     }
-    char buf[512];
+    char buf[384];
     size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
     std::fclose(f);
     buf[n] = '\0';
 
     if (path.size() > 5 && path.substr(path.size() - 5) == ".pcap") {
-        std::string hex = "PCAP HEADER (download via Web Deck):\n";
-        for (size_t i = 0; i < std::min<size_t>(n, 48); ++i) {
+        std::string hex = "PCAP (download via Web Deck):\n";
+        for (size_t i = 0; i < std::min<size_t>(n, 36); ++i) {
             char h[4];
             std::snprintf(h, sizeof(h), "%02X ", static_cast<uint8_t>(buf[i]));
             hex += h;
-            if ((i + 1) % 12 == 0) hex += '\n';
+            if ((i + 1) % 9 == 0) hex += '\n';
         }
         lv_label_set_text(s_preview_lbl, hex.c_str());
     } else {
@@ -82,20 +86,19 @@ void populateVault()
     auto st = BoardHal::instance().getStorage();
     std::string root = BoardHal::instance().getDataRoot();
     if (st.sd_mounted) {
-        lv_label_set_text_fmt(s_hdr_lbl, "SD: %s (%llu MB free)",
-                              st.card_name,
+        lv_label_set_text_fmt(s_hdr_lbl, "SD: %llu MB free",
                               static_cast<unsigned long long>(st.sd_free_bytes / (1024 * 1024)));
         scanDir(root);
         scanDir(root + "/captures");
         scanDir(root + "/recordings");
     } else {
-        lv_label_set_text(s_hdr_lbl, "NO SD CARD — SHOWING /spiffs");
+        lv_label_set_text(s_hdr_lbl, "Internal Flash (/spiffs)");
         scanDir("/spiffs");
     }
 
     if (s_files.empty()) {
-        makeLabel(s_list_box, "Vault empty. Record WAV, capture PCAP, or chat with GHOST.",
-                  &lv_font_montserrat_14, COL_MUTED);
+        lv_obj_t *l = makeLabel(s_list_box, "No files yet. Record a WAV or scan Wi-Fi!", fontCaption(), COL_MUTED);
+        lv_obj_set_width(l, CONTENT_W - 28);
         return;
     }
 
@@ -105,9 +108,13 @@ void populateVault()
         size_t sl = s_files[i].rfind('/');
         std::string base = (sl == std::string::npos) ? s_files[i] : s_files[i].substr(sl + 1);
         char lbl[80];
-        std::snprintf(lbl, sizeof(lbl), "%s (%ld B)", base.c_str(), static_cast<long>(fst.st_size));
+        if (fst.st_size >= 1024) {
+            std::snprintf(lbl, sizeof(lbl), "%.18s (%ld KB)", base.c_str(), static_cast<long>(fst.st_size / 1024));
+        } else {
+            std::snprintf(lbl, sizeof(lbl), "%.18s (%ld B)", base.c_str(), static_cast<long>(fst.st_size));
+        }
 
-        lv_obj_t *b = makeButton(s_list_box, lbl, SCREEN_W - 44, 42, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_14);
+        lv_obj_t *b = makeButton(s_list_box, lbl, CONTENT_W - 24, 52, COL_CYAN, COL_CARD_ALT, fontCaption());
         lv_obj_add_event_cb(b, onFileItemClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(i));
     }
 }
@@ -133,37 +140,39 @@ AppScreen buildFileVaultApp(lv_obj_t *parent)
     lv_obj_set_size(root, SCREEN_W, BODY_H);
     lv_obj_set_style_bg_color(root, lv_color_hex(COL_BG), LV_PART_MAIN);
     lv_obj_set_style_border_width(root, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(root, 10, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(root, SAFE_SIDE, LV_PART_MAIN);
+    lv_obj_set_style_pad_ver(root, 6, LV_PART_MAIN);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
 
-    s_hdr_lbl = makeLabel(root, "FS//VAULT", &lv_font_montserrat_14, COL_CYAN);
+    s_hdr_lbl = makeLabel(root, "Internal Flash", fontCaption(), COL_CYAN);
     lv_obj_set_pos(s_hdr_lbl, 2, 10);
 
-    lv_obj_t *b_mnt = makeButton(root, "RESCAN SD", 116, 36, COL_GREEN, COL_CARD_ALT, &lv_font_montserrat_12);
+    lv_obj_t *b_mnt = makeButton(root, "CHECK SD", 122, 40, COL_GREEN, COL_CARD_ALT, fontCaption());
     lv_obj_align(b_mnt, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_add_event_cb(b_mnt, onMountSd, LV_EVENT_CLICKED, nullptr);
 
     s_list_box = lv_obj_create(root);
-    lv_obj_set_size(s_list_box, SCREEN_W - 20, 198);
-    lv_obj_set_pos(s_list_box, 0, 44);
+    lv_obj_set_size(s_list_box, CONTENT_W, 194);
+    lv_obj_set_pos(s_list_box, 0, 48);
     lv_obj_set_style_bg_color(s_list_box, lv_color_hex(COL_CARD), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_list_box, lv_color_hex(COL_BORDER), LV_PART_MAIN);
-    lv_obj_set_style_radius(s_list_box, 10, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_list_box, 12, LV_PART_MAIN);
     lv_obj_set_style_pad_all(s_list_box, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(s_list_box, 20, LV_PART_MAIN);
     lv_obj_set_flex_flow(s_list_box, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(s_list_box, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_row(s_list_box, 8, LV_PART_MAIN);
 
     lv_obj_t *pbox = lv_obj_create(root);
-    lv_obj_set_size(pbox, SCREEN_W - 20, 146);
-    lv_obj_set_pos(pbox, 0, 248);
+    lv_obj_set_size(pbox, CONTENT_W, 138);
+    lv_obj_set_pos(pbox, 0, 250);
     lv_obj_set_style_bg_color(pbox, lv_color_hex(0x060A10), LV_PART_MAIN);
     lv_obj_set_style_border_color(pbox, lv_color_hex(COL_BORDER), LV_PART_MAIN);
-    lv_obj_set_style_radius(pbox, 10, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(pbox, 8, LV_PART_MAIN);
+    lv_obj_set_style_radius(pbox, 12, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(pbox, 10, LV_PART_MAIN);
     lv_obj_set_scroll_dir(pbox, LV_DIR_VER);
 
-    s_preview_lbl = makeLabel(pbox, "Tap a file to view text/hex or play WAV.", &lv_font_montserrat_12, COL_GREEN);
-    lv_obj_set_width(s_preview_lbl, SCREEN_W - 44);
+    s_preview_lbl = makeLabel(pbox, "Tap a file to view or play WAV.", fontCaption(), COL_GREEN);
+    lv_obj_set_width(s_preview_lbl, CONTENT_W - 28);
     lv_label_set_long_mode(s_preview_lbl, LV_LABEL_LONG_WRAP);
 
     populateVault();

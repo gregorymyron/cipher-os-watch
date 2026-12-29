@@ -100,8 +100,10 @@ public:
     bool rtcWrite(const struct tm &in_tm);
     void syncSystemFromRtc();
     void syncRtcFromSystem();
+    void requestRtcSyncFromSystem();
 
     // IMU controls
+    void setInitialSteps(uint32_t steps, int ymd);
     void resetSteps();
     void resetPeakG();
     void setImuCalibrationOffsets(float pitch_off, float roll_off);
@@ -117,8 +119,11 @@ public:
     esp_err_t unmountSdCard();
     std::string getDataRoot() const; // "/sdcard/cipher_os" or "/spiffs"
 
-    // Live I2C bus scan (GPIO14/15)
+    // Live I2C bus scan (GPIO14/15) — sync for USB CLI, async for LVGL UI
     std::vector<I2cDeviceEntry> scanI2cBus();
+    void requestAsyncI2cScan();
+    bool isI2cScanning() const;
+    std::vector<I2cDeviceEntry> getLastI2cScan() const;
 
     // Event callback for buttons & IMU gestures
     void setButtonCallback(ButtonCallback cb);

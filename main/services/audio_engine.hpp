@@ -54,6 +54,8 @@ public:
     esp_err_t playPcm16Mono(const int16_t *samples, size_t count, uint32_t sample_rate);
     esp_err_t playWavBuffer(const uint8_t *data, size_t len);
     esp_err_t playWavFile(const std::string &path);
+    esp_err_t playWavFileAsync(const std::string &path, bool resume_spectrum = false);
+    bool isPlayingFile() const;
 
     // Internal worker tasks
     void captureWorkerLoop();
@@ -62,6 +64,7 @@ public:
 private:
     AudioEngine() = default;
     esp_err_t openDuplex(uint32_t rate);
+    esp_err_t openSpeakerOnly(uint32_t rate);
     void closeDuplex();
 };
 

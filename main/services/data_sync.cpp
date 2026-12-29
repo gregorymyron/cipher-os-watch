@@ -523,6 +523,8 @@ bool DataSync::testWebhook(std::string &out_status)
         out_status = "Webhook test already running";
         return false;
     }
+    // Drain any stale completion token from an earlier timed-out call
+    while (xSemaphoreTake(s_test_wh_done, 0) == pdTRUE) {}
     if (xSemaphoreTake(s_test_wh_done, pdMS_TO_TICKS(15000)) == pdTRUE) {
         xSemaphoreTake(s_mux, portMAX_DELAY);
         bool ok = s_test_wh_ok;

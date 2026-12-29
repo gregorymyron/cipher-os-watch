@@ -186,7 +186,8 @@ esp_err_t AudioEngine::init()
 
     s_ready.store(true);
     if (!s_beep_task) {
-        xTaskCreatePinnedToCoreWithCaps(beepTaskEntry, "aud_beep", 3072, this, 3, &s_beep_task, 1,
+        // 6144B PSRAM stack + heap-allocated playback buffers eliminates stack-canary panics on beeps
+        xTaskCreatePinnedToCoreWithCaps(beepTaskEntry, "aud_beep", 6144, this, 3, &s_beep_task, 1,
                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
     if (!s_cap_task) {
@@ -204,14 +205,32 @@ void AudioEngine::setVolume(int percent)
 {
     percent = std::clamp(percent, 0, 100);
     s_volume.store(percent);
-    if (s_play_dev) {
-        xSemaphoreTake(s_codec_mux, portMAX_DELAY);
+    // Never block LVGL on s_codec_mux while Spectrum/Recording owns the codec!
+    if (s_play_dev && s_codec_mux && xSemaphoreTake(s_codec_mux, 0) == pdTRUE) {
         esp_codec_dev_set_out_vol(s_play_dev, percent);
         xSemaphoreGive(s_codec_mux);
     }
 }
 
 int AudioEngine::getVolume() const { return s_volume.load(); }
+
+esp_err_t AudioEngine::openSpeakerOnly(uint32_t rate)
+{
+    if (!s_ready.load()) return ESP_ERR_INVALID_STATE;
+    if (s_play_dev) esp_codec_dev_close(s_play_dev);
+
+    esp_codec_dev_sample_info_t out_fs = {};
+    out_fs.sample_rate = rate;
+    out_fs.channel = 2;
+    out_fs.bits_per_sample = 16;
+
+    esp_err_t ret = esp_codec_dev_open(s_play_dev, &out_fs);
+    if (ret == ESP_OK) {
+        esp_codec_dev_set_out_mute(s_play_dev, false);
+        esp_codec_dev_set_out_vol(s_play_dev, s_volume.load());
+    }
+    return ret;
+}
 
 esp_err_t AudioEngine::openDuplex(uint32_t rate)
 {
@@ -411,12 +430,19 @@ void AudioEngine::captureWorkerLoop()
         }
     }
 
-    if (!raw || (mode == CaptureMode::Spectrum && (!re || !im || !win))) {
+    auto *mono_frame = static_cast<int16_t *>(heap_caps_malloc(FFT_N * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    float *mags = (mode == CaptureMode::Spectrum)
+        ? static_cast<float *>(heap_caps_malloc((FFT_N / 2) * sizeof(float), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))
+        : nullptr;
+
+    if (!raw || !mono_frame || (mode == CaptureMode::Spectrum && (!re || !im || !win || !mags))) {
         ESP_LOGE(TAG, "Capture buffer alloc failed");
         xSemaphoreTake(s_mux, portMAX_DELAY);
         s_last_err = "Mic buffer alloc failed";
         xSemaphoreGive(s_mux);
         if (raw) free(raw);
+        if (mono_frame) free(mono_frame);
+        if (mags) free(mags);
         if (re) free(re);
         if (im) free(im);
         if (win) free(win);
@@ -447,7 +473,6 @@ void AudioEngine::captureWorkerLoop()
 
         // Extract dual front mics from verified TDM slots 0 and 2
         double rms_sum = 0.0;
-        int16_t mono_frame[FFT_N];
         for (int i = 0; i < FFT_N; ++i) {
             int32_t m = (static_cast<int32_t>(raw[i * TDM_CH + 0]) + static_cast<int32_t>(raw[i * TDM_CH + 2])) / 2;
             mono_frame[i] = static_cast<int16_t>(m);
@@ -468,7 +493,6 @@ void AudioEngine::captureWorkerLoop()
             fftRadix2(re, im, FFT_N);
             int max_bin = 1;
             float max_mag = 0.0f;
-            float mags[FFT_N / 2];
             for (int k = 1; k < FFT_N / 2; ++k) {
                 float mag = std::sqrt(re[k] * re[k] + im[k] * im[k]) / (FFT_N * 0.5f);
                 mags[k] = mag;
@@ -521,6 +545,8 @@ void AudioEngine::captureWorkerLoop()
     }
 
     if (raw) free(raw);
+    if (mono_frame) free(mono_frame);
+    if (mags) free(mags);
     if (re) free(re);
     if (im) free(im);
     if (win) free(win);
@@ -534,13 +560,13 @@ void AudioEngine::captureWorkerLoop()
 esp_err_t AudioEngine::playPcm16Mono(const int16_t *samples, size_t count, uint32_t sample_rate)
 {
     if (!s_ready.load() || !samples || count == 0) return ESP_ERR_INVALID_ARG;
-    stopExistingWorker();
+    constexpr size_t CHUNK = 512;
+    auto *stereo = static_cast<int16_t *>(heap_caps_malloc(CHUNK * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!stereo) return ESP_ERR_NO_MEM;
 
     xSemaphoreTake(s_codec_mux, portMAX_DELAY);
-    esp_err_t err = openDuplex(sample_rate);
+    esp_err_t err = openSpeakerOnly(sample_rate);
     if (err == ESP_OK) {
-        constexpr size_t CHUNK = 512;
-        int16_t stereo[CHUNK * 2];
         size_t pos = 0;
         while (pos < count) {
             size_t n = std::min(CHUNK, count - pos);
@@ -551,10 +577,11 @@ esp_err_t AudioEngine::playPcm16Mono(const int16_t *samples, size_t count, uint3
             esp_codec_dev_write(s_play_dev, stereo, n * 4);
             pos += n;
         }
-        vTaskDelay(pdMS_TO_TICKS(30));
-        closeDuplex();
+        vTaskDelay(pdMS_TO_TICKS(25));
+        if (s_play_dev) esp_codec_dev_close(s_play_dev);
     }
     xSemaphoreGive(s_codec_mux);
+    free(stereo);
     return err;
 }
 
@@ -588,7 +615,9 @@ void AudioEngine::beepWorkerLoop()
     BeepCmd cmd = {};
     while (true) {
         if (xQueueReceive(s_beep_q, &cmd, portMAX_DELAY) == pdTRUE) {
-            if (s_mode.load() == CaptureMode::None) {
+            // Non-blocking check so an async beep never preempts or races live capture/WAV playback
+            if (s_mode.load() == CaptureMode::None && xSemaphoreTake(s_codec_mux, 0) == pdTRUE) {
+                xSemaphoreGive(s_codec_mux);
                 playTone(cmd.freq_hz, cmd.duration_ms);
             }
         }
@@ -643,6 +672,7 @@ esp_err_t AudioEngine::playWavBuffer(const uint8_t *data, size_t len)
 
 esp_err_t AudioEngine::playWavFile(const std::string &path)
 {
+    stopExistingWorker();
     FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return ESP_ERR_NOT_FOUND;
     std::fseek(f, 0, SEEK_END);
@@ -663,5 +693,41 @@ esp_err_t AudioEngine::playWavFile(const std::string &path)
     free(buf);
     return err;
 }
+
+namespace {
+std::atomic<bool> s_playing_file{false};
+struct WavPlayJob {
+    std::string path;
+    bool resume_spectrum = false;
+};
+} // namespace
+
+esp_err_t AudioEngine::playWavFileAsync(const std::string &path, bool resume_spectrum)
+{
+    if (!s_ready.load() || path.empty()) return ESP_ERR_INVALID_ARG;
+    if (s_playing_file.exchange(true)) return ESP_ERR_INVALID_STATE;
+    auto *job = new WavPlayJob{path, resume_spectrum};
+    // Internal DRAM stack so SPIFFS/FATFS fopen/fread is 100% cache-safe
+    if (xTaskCreatePinnedToCore(
+            [](void *arg) {
+                auto *j = static_cast<WavPlayJob *>(arg);
+                AudioEngine::instance().playWavFile(j->path);
+                bool resume = j->resume_spectrum;
+                delete j;
+                s_playing_file.store(false);
+                if (resume) {
+                    AudioEngine::instance().startSpectrum();
+                }
+                vTaskDelete(nullptr);
+            },
+            "aud_play", 4096, job, 3, nullptr, 1) != pdPASS) {
+        delete job;
+        s_playing_file.store(false);
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+bool AudioEngine::isPlayingFile() const { return s_playing_file.load(); }
 
 } // namespace cipher

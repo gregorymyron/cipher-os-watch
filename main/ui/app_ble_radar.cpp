@@ -15,17 +15,26 @@ namespace cipher::ui {
 
 namespace {
 
-int s_ble_tab = 0; // 0=CELL/RF RECON, 1=CAM/REMOTE, 2=TRACKPAD
-int s_filter_mode = 0; // 0=ALL, 1=PHONES, 2=ALERTS (Trackers/Cams/Flippers)
+int s_ble_tab = 0;     // 0=RADAR, 1=REMOTE, 2=MOUSE
+int s_filter_mode = 0; // 0=ALL, 1=PHONES, 2=ALERTS
+lv_obj_t *s_tab_btns[3] = {};
+lv_obj_t *s_flt_btns[3] = {};
 lv_obj_t *s_pan_radar = nullptr;
 lv_obj_t *s_pan_hid = nullptr;
 lv_obj_t *s_pan_pad = nullptr;
+
 lv_obj_t *s_radar_hdr = nullptr;
+lv_obj_t *s_scan_btn = nullptr;
+lv_obj_t *s_scan_btn_lbl = nullptr;
 lv_obj_t *s_radar_box = nullptr;
+
 lv_obj_t *s_lock_card = nullptr;
-lv_obj_t *s_lock_lbl = nullptr;
+lv_obj_t *s_lock_title = nullptr;
+lv_obj_t *s_lock_dist = nullptr;
+lv_obj_t *s_lock_meta = nullptr;
 lv_obj_t *s_lock_bar = nullptr;
 lv_obj_t *s_geiger_lbl = nullptr;
+
 lv_obj_t *s_hid_status = nullptr;
 lv_obj_t *s_pad_status = nullptr;
 
@@ -41,12 +50,19 @@ int s_pad_last_y = 0;
 
 const char *rssiToDist(int8_t rssi)
 {
-    if (rssi >= -48) return "~2ft";
-    if (rssi >= -58) return "~5ft";
-    if (rssi >= -68) return "~12ft";
-    if (rssi >= -78) return "~25ft";
-    if (rssi >= -88) return "~45ft";
-    return ">60ft";
+    if (rssi >= -48) return "~2 ft";
+    if (rssi >= -58) return "~5 ft";
+    if (rssi >= -68) return "~12 ft";
+    if (rssi >= -78) return "~25 ft";
+    if (rssi >= -88) return "~45 ft";
+    return ">60 ft";
+}
+
+void updateFilterPills()
+{
+    setTabActive(s_flt_btns[0], s_filter_mode == 0, COL_AMBER);
+    setTabActive(s_flt_btns[1], s_filter_mode == 1, COL_CYAN);
+    setTabActive(s_flt_btns[2], s_filter_mode == 2, COL_RED);
 }
 
 void setBleTab(int t)
@@ -59,6 +75,10 @@ void setBleTab(int t)
     if (t == 0) lv_obj_remove_flag(s_pan_radar, LV_OBJ_FLAG_HIDDEN);
     else if (t == 1) lv_obj_remove_flag(s_pan_hid, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_remove_flag(s_pan_pad, LV_OBJ_FLAG_HIDDEN);
+
+    setTabActive(s_tab_btns[0], t == 0, COL_CYAN);
+    setTabActive(s_tab_btns[1], t == 1, COL_GREEN);
+    setTabActive(s_tab_btns[2], t == 2, COL_AMBER);
 }
 
 void onBleTabClick(lv_event_t *e)
@@ -73,8 +93,7 @@ void onFilterClick(lv_event_t *e)
     s_filter_mode = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
     s_last_list_hash = 0;
     BoardHal::instance().haptic(HapticPattern::Click);
-    const char *names[] = {"Filter: ALL BLE", "Filter: PHONES ONLY", "Filter: ALERTS & CAMS"};
-    UiManager::instance().showToast(names[s_filter_mode % 3], COL_AMBER);
+    updateFilterPills();
 }
 
 void onBleScanToggle(lv_event_t *)
@@ -84,25 +103,14 @@ void onBleScanToggle(lv_event_t *)
     else BleRadar::instance().startScan();
 }
 
-void onBleClear(lv_event_t *)
-{
-    BoardHal::instance().haptic(HapticPattern::Click);
-    s_locked_mac.clear();
-    s_geiger_on = false;
-    s_last_list_hash = 0;
-    BleRadar::instance().clearDevices();
-}
-
 void onDevRowClick(lv_event_t *e)
 {
     size_t idx = static_cast<size_t>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
     if (idx >= s_shown_devs.size()) return;
     s_locked_mac = s_shown_devs[idx].addrStr();
     BoardHal::instance().haptic(HapticPattern::DoubleClick);
-    if (!BleRadar::instance().isScanning()) {
-        BleRadar::instance().startScan();
-    }
-    UiManager::instance().showToast("TRACKING: " + s_shown_devs[idx].fingerprint, COL_CYAN);
+    BleRadar::instance().setContinuousScan(true);
+    UiManager::instance().showToast("Tracking " + s_shown_devs[idx].fingerprint, COL_CYAN);
 }
 
 void onUnlockTarget(lv_event_t *)
@@ -110,6 +118,7 @@ void onUnlockTarget(lv_event_t *)
     BoardHal::instance().haptic(HapticPattern::Click);
     s_locked_mac.clear();
     s_geiger_on = false;
+    BleRadar::instance().setContinuousScan(false);
 }
 
 void onToggleGeiger(lv_event_t *)
@@ -117,7 +126,7 @@ void onToggleGeiger(lv_event_t *)
     s_geiger_on = !s_geiger_on;
     BoardHal::instance().haptic(HapticPattern::Click);
     if (s_geiger_lbl) {
-        lv_label_set_text(s_geiger_lbl, s_geiger_on ? "PING: ON" : "PING: OFF");
+        lv_label_set_text(s_geiger_lbl, s_geiger_on ? "VIBE: ON" : "VIBE: OFF");
     }
 }
 
@@ -127,30 +136,30 @@ void onHidAdvToggle(lv_event_t *)
     bool cur = BleRadar::instance().isHidAdvertising();
     BleRadar::instance().setHidAdvertising(!cur);
     if (!cur) {
-        UiManager::instance().showToast("Pair 'CIPHER-WATCH' in BT settings", COL_CYAN);
+        UiManager::instance().showToast("Pair 'CIPHER-WATCH' in BT", COL_CYAN);
     }
 }
 
 void onCameraSnap(lv_event_t *)
 {
     if (!BleRadar::instance().isHidConnected()) {
-        UiManager::instance().showToast("Tap PAIR first & connect phone BT!", COL_AMBER);
+        UiManager::instance().showToast("Pair 'CIPHER-WATCH' in phone BT!", COL_AMBER);
         return;
     }
     BoardHal::instance().haptic(HapticPattern::Success);
-    BleRadar::instance().sendCameraShutter();
-    UiManager::instance().showToast("SNAP! Photo triggered", COL_GREEN);
+    BleRadar::instance().runMacroAsync("combo", "MEDIA_VOL_UP");
+    UiManager::instance().showToast("Photo snapped!", COL_GREEN);
 }
 
 void onMediaKey(lv_event_t *e)
 {
     const char *key = static_cast<const char *>(lv_event_get_user_data(e));
     if (!BleRadar::instance().isHidConnected()) {
-        UiManager::instance().showToast("Pair 'CIPHER-WATCH' via BT first!", COL_AMBER);
+        UiManager::instance().showToast("Pair 'CIPHER-WATCH' in BT first!", COL_AMBER);
         return;
     }
     BoardHal::instance().haptic(HapticPattern::Click);
-    BleRadar::instance().sendKeyCombo(key);
+    BleRadar::instance().runMacroAsync("combo", key);
 }
 
 void onMacroFire(lv_event_t *e)
@@ -159,12 +168,12 @@ void onMacroFire(lv_event_t *e)
     auto cfg = ConfigStore::instance().get();
     if (idx < cfg.ble_macros.size()) {
         if (!BleRadar::instance().isHidConnected()) {
-            UiManager::instance().showToast("Pair 'CIPHER-WATCH' via BT first!", COL_AMBER);
+            UiManager::instance().showToast("Pair 'CIPHER-WATCH' in BT first!", COL_AMBER);
             return;
         }
         BoardHal::instance().haptic(HapticPattern::Click);
-        BleRadar::instance().runMacro(cfg.ble_macros[idx].type, cfg.ble_macros[idx].payload);
-        UiManager::instance().showToast("SENT: " + cfg.ble_macros[idx].name, COL_GREEN);
+        BleRadar::instance().runMacroAsync(cfg.ble_macros[idx].type, cfg.ble_macros[idx].payload);
+        UiManager::instance().showToast("Sent: " + cfg.ble_macros[idx].name, COL_GREEN);
     }
 }
 
@@ -189,9 +198,9 @@ void onTrackpadEvent(lv_event_t *e)
         s_pad_last_x = pt.x;
         s_pad_last_y = pt.y;
         if ((dx != 0 || dy != 0) && BleRadar::instance().isHidConnected()) {
-            int8_t cx = static_cast<int8_t>(std::clamp(dx, -60, 60));
-            int8_t cy = static_cast<int8_t>(std::clamp(dy, -60, 60));
-            BleRadar::instance().sendMouseMove(cx, cy, 0, 0);
+            BleRadar::instance().sendMouseMove(
+                static_cast<int8_t>(std::clamp(dx, -60, 60)),
+                static_cast<int8_t>(std::clamp(dy, -60, 60)), 0, 0);
         }
     } else if (code == LV_EVENT_RELEASED) {
         s_pad_tracking = false;
@@ -202,7 +211,7 @@ void onMouseBtn(lv_event_t *e)
 {
     int which = static_cast<int>(reinterpret_cast<intptr_t>(lv_event_get_user_data(e)));
     if (!BleRadar::instance().isHidConnected()) {
-        UiManager::instance().showToast("Pair 'CIPHER-WATCH' via BT first!", COL_AMBER);
+        UiManager::instance().showToast("Pair 'CIPHER-WATCH' in BT first!", COL_AMBER);
         return;
     }
     BoardHal::instance().haptic(HapticPattern::Click);
@@ -220,31 +229,48 @@ void rebuildRadarRows(const std::vector<BleDeviceInfo> &filtered)
 
     if (filtered.empty()) {
         const char *msg = (s_filter_mode == 1)
-                              ? "No phones spotted yet.\nTap [SCAN] to detect nearby iPhones, Galaxies & Androids."
+                              ? "No phones spotted yet.\nTap [SCAN] to spot iPhones & Galaxies."
                               : (s_filter_mode == 2)
-                                    ? "No AirTags, Flock ALPR, Axon Cams, Meta Glasses or Flippers spotted."
-                                    : "Tap [SCAN] to sweep phones, AirTags, Flock/Axon cams & BLE gear.\nTap any hit to LOCK ON with proximity radar!";
-        lv_obj_t *l = makeLabel(s_radar_box, msg, &lv_font_montserrat_14, COL_MUTED);
-        lv_obj_set_width(l, SCREEN_W - 44);
+                                    ? "All clear! No AirTags, Flock cams, Axon cams or Flippers."
+                                    : "Tap [SCAN] to sweep phones, AirTags & cams.\nTap any device to track its distance!";
+        lv_obj_t *l = makeLabel(s_radar_box, msg, fontBody(), COL_MUTED);
+        lv_obj_set_width(l, CONTENT_W - 28);
         return;
     }
 
-    for (size_t i = 0; i < filtered.size() && i < 20; ++i) {
+    for (size_t i = 0; i < filtered.size() && i < 18; ++i) {
         const auto &d = filtered[i];
         size_t idx = s_shown_devs.size();
         s_shown_devs.push_back(d);
 
-        const char *tag = d.is_surveillance ? "[CAM] " : (d.is_tracker ? "[TRK] " : (d.is_phone ? "[PHN] " : ""));
-        uint32_t col = d.is_surveillance ? COL_RED : (d.is_tracker ? COL_RED : (d.is_phone ? COL_CYAN : COL_AMBER));
-        uint32_t bg = (d.is_surveillance || d.is_tracker) ? 0x260A14 : (d.is_phone ? 0x091A26 : COL_CARD_ALT);
+        bool alert = (d.is_surveillance || d.is_tracker);
+        uint32_t col = alert ? COL_RED : (d.is_phone ? COL_CYAN : COL_AMBER);
+        uint32_t bg  = alert ? 0x260A14 : (d.is_phone ? 0x091A26 : COL_CARD_ALT);
 
-        std::string extra = !d.name.empty() ? d.name : (!d.detail.empty() ? d.detail : d.addrStr().substr(9));
-        char line[96];
-        std::snprintf(line, sizeof(line), "%s%s (%s)  %ddB %s",
-                      tag, d.fingerprint.c_str(), extra.c_str(), d.rssi, rssiToDist(d.rssi));
-
-        lv_obj_t *row = makeButton(s_radar_box, line, SCREEN_W - 42, 42, col, bg, &lv_font_montserrat_12);
+        lv_obj_t *row = lv_button_create(s_radar_box);
+        lv_obj_set_size(row, CONTENT_W - 22, 64);
+        lv_obj_set_style_bg_color(row, lv_color_hex(bg), LV_PART_MAIN);
+        lv_obj_set_style_border_color(row, lv_color_hex(col), LV_PART_MAIN);
+        lv_obj_set_style_border_width(row, alert ? 2 : 1, LV_PART_MAIN);
+        lv_obj_set_style_radius(row, 12, LV_PART_MAIN);
+        lv_obj_set_style_shadow_width(row, 0, LV_PART_MAIN);
+        lv_obj_set_style_pad_hor(row, 12, LV_PART_MAIN);
+        lv_obj_set_style_pad_ver(row, 6, LV_PART_MAIN);
         lv_obj_add_event_cb(row, onDevRowClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(idx));
+
+        std::string title = d.fingerprint;
+        if (!d.name.empty() && d.name != d.fingerprint) {
+            title += " - " + d.name;
+        }
+        lv_obj_t *t = makeLabel(row, title.c_str(), fontBody(), alert ? COL_RED : COL_TEXT);
+        lv_label_set_long_mode(t, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(t, CONTENT_W - 48);
+        lv_obj_align(t, LV_ALIGN_TOP_LEFT, 0, 0);
+
+        char sub[64];
+        std::snprintf(sub, sizeof(sub), "%s  (%ddBm)  -  Tap to Track", rssiToDist(d.rssi), d.rssi);
+        lv_obj_t *s = makeLabel(row, sub, fontCaption(), alert ? COL_AMBER : COL_MUTED);
+        lv_obj_align(s, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     }
 }
 
@@ -259,11 +285,14 @@ void refreshBleUi(lv_timer_t *)
     bool adv = BleRadar::instance().isHidAdvertising();
 
     if (s_ble_tab == 0 && s_radar_box) {
-        lv_label_set_text_fmt(s_radar_hdr, "%s PHN:%d ALT:%d (%zu)",
-                              scanning ? "SCAN" : "IDLE", phn, alrt, devs.size());
+        lv_label_set_text_fmt(s_radar_hdr, "%d Phones  -  %d Alerts", phn, alrt);
         lv_obj_set_style_text_color(s_radar_hdr, lv_color_hex(alrt > 0 ? COL_RED : COL_CYAN), LV_PART_MAIN);
+        if (s_scan_btn_lbl && s_scan_btn) {
+            lv_label_set_text(s_scan_btn_lbl, scanning ? "STOP" : "SCAN");
+            lv_obj_set_style_border_color(s_scan_btn, lv_color_hex(scanning ? COL_RED : COL_GREEN), LV_PART_MAIN);
+            lv_obj_set_style_text_color(s_scan_btn_lbl, lv_color_hex(scanning ? COL_RED : COL_GREEN), LV_PART_MAIN);
+        }
 
-        // Proximity Lock Card if user tapped a target phone/AirTag/camera
         if (!s_locked_mac.empty() && s_lock_card) {
             lv_obj_remove_flag(s_lock_card, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(s_radar_box, LV_OBJ_FLAG_HIDDEN);
@@ -274,16 +303,9 @@ void refreshBleUi(lv_timer_t *)
             if (hit) {
                 int pct = std::clamp((static_cast<int>(hit->rssi) + 100) * 100 / 60, 4, 100);
                 lv_bar_set_value(s_lock_bar, pct, LV_ANIM_OFF);
-                lv_label_set_text_fmt(s_lock_lbl,
-                                      "TARGET LOCKED: %s\n"
-                                      "NAME: %s\n"
-                                      "MAC:  %s\n"
-                                      "SIG:  %d dBm  (%s)  HITS:%lu",
-                                      hit->fingerprint.c_str(),
-                                      hit->name.empty() ? (hit->detail.empty() ? "Private/Random" : hit->detail.c_str()) : hit->name.c_str(),
-                                      s_locked_mac.c_str(),
-                                      hit->rssi, rssiToDist(hit->rssi),
-                                      static_cast<unsigned long>(hit->seen_count));
+                lv_label_set_text(s_lock_title, hit->fingerprint.c_str());
+                lv_label_set_text(s_lock_dist, rssiToDist(hit->rssi));
+                lv_label_set_text_fmt(s_lock_meta, "%d dBm  |  %s", hit->rssi, s_locked_mac.c_str());
                 if (s_geiger_on) {
                     int64_t interval_us = std::clamp<int64_t>((105 - pct) * 14000LL, 180000LL, 1400000LL);
                     int64_t now_us = esp_timer_get_time();
@@ -294,31 +316,34 @@ void refreshBleUi(lv_timer_t *)
                 }
             } else {
                 lv_bar_set_value(s_lock_bar, 0, LV_ANIM_OFF);
-                lv_label_set_text_fmt(s_lock_lbl, "SEARCHING TARGET...\nMAC: %s", s_locked_mac.c_str());
+                lv_label_set_text(s_lock_dist, "...");
+                lv_label_set_text_fmt(s_lock_meta, "Searching %s", s_locked_mac.c_str());
             }
         } else {
             if (s_lock_card) lv_obj_add_flag(s_lock_card, LV_OBJ_FLAG_HIDDEN);
             lv_obj_remove_flag(s_radar_box, LV_OBJ_FLAG_HIDDEN);
 
-            std::vector<BleDeviceInfo> filtered;
-            filtered.reserve(devs.size());
-            for (const auto &d : devs) {
-                if (s_filter_mode == 1 && !d.is_phone) continue;
-                if (s_filter_mode == 2 && !d.is_tracker && !d.is_surveillance) continue;
-                filtered.push_back(d);
-            }
-            size_t h = filtered.size() * 131 + static_cast<size_t>(s_filter_mode) * 17;
-            for (size_t i = 0; i < filtered.size() && i < 6; ++i) {
-                h ^= static_cast<size_t>(filtered[i].rssi + 128) * (i + 7) + filtered[i].seen_count;
-            }
-            if (h != s_last_list_hash) {
-                s_last_list_hash = h;
-                rebuildRadarRows(filtered);
+            if (!isUserTouchingOrScrolling(s_radar_box)) {
+                std::vector<BleDeviceInfo> filtered;
+                filtered.reserve(devs.size());
+                for (const auto &d : devs) {
+                    if (s_filter_mode == 1 && !d.is_phone) continue;
+                    if (s_filter_mode == 2 && !d.is_tracker && !d.is_surveillance) continue;
+                    filtered.push_back(d);
+                }
+                size_t h = filtered.size() * 131 + static_cast<size_t>(s_filter_mode) * 17;
+                for (size_t i = 0; i < filtered.size() && i < 6; ++i) {
+                    h ^= static_cast<size_t>(filtered[i].rssi + 128) * (i + 7) + filtered[i].seen_count;
+                }
+                if (h != s_last_list_hash) {
+                    s_last_list_hash = h;
+                    rebuildRadarRows(filtered);
+                }
             }
         }
     }
 
-    const char *hstr = conn ? "BT PAIRED & READY" : (adv ? "PAIRING: 'CIPHER-WATCH'..." : "NOT PAIRED (TAP PAIR)");
+    const char *hstr = conn ? "BT Paired & Ready" : (adv ? "Pair 'CIPHER-WATCH' in BT" : "Tap [PAIR] -> Phone BT");
     uint32_t hcol = conn ? COL_GREEN : (adv ? COL_CYAN : COL_AMBER);
     if (s_hid_status) {
         lv_label_set_text(s_hid_status, hstr);
@@ -332,8 +357,12 @@ void refreshBleUi(lv_timer_t *)
 
 void onExitBle()
 {
+    BleRadar::instance().setContinuousScan(false);
     s_pan_radar = s_pan_hid = s_pan_pad = nullptr;
-    s_radar_hdr = s_radar_box = s_lock_card = s_lock_lbl = s_lock_bar = s_geiger_lbl = nullptr;
+    for (auto &b : s_tab_btns) b = nullptr;
+    for (auto &b : s_flt_btns) b = nullptr;
+    s_radar_hdr = s_scan_btn = s_scan_btn_lbl = s_radar_box = nullptr;
+    s_lock_card = s_lock_title = s_lock_dist = s_lock_meta = s_lock_bar = s_geiger_lbl = nullptr;
     s_hid_status = s_pad_status = nullptr;
     s_pad_tracking = false;
     s_geiger_on = false;
@@ -348,177 +377,182 @@ AppScreen buildBleRadarApp(lv_obj_t *parent)
     lv_obj_set_size(root, SCREEN_W, BODY_H);
     lv_obj_set_style_bg_color(root, lv_color_hex(COL_BG), LV_PART_MAIN);
     lv_obj_set_style_border_width(root, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(root, 10, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(root, SAFE_SIDE, LV_PART_MAIN);
+    lv_obj_set_style_pad_ver(root, 6, LV_PART_MAIN);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
 
-    // 3 Top Tabs
-    lv_obj_t *t0 = makeButton(root, "PHONE RECON", 132, 38, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_12);
-    lv_obj_set_pos(t0, 0, 0);
-    lv_obj_add_event_cb(t0, onBleTabClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(0));
+    // 3 Top Tabs (46px tall, 18px text)
+    s_tab_btns[0] = makeButton(root, "RADAR", 122, 46, COL_CYAN, COL_CARD, fontBody());
+    lv_obj_set_pos(s_tab_btns[0], 0, 0);
+    lv_obj_add_event_cb(s_tab_btns[0], onBleTabClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(0));
 
-    lv_obj_t *t1 = makeButton(root, "CAM/MEDIA", 124, 38, COL_GREEN, COL_CARD_ALT, &lv_font_montserrat_12);
-    lv_obj_set_pos(t1, 136, 0);
-    lv_obj_add_event_cb(t1, onBleTabClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(1));
+    s_tab_btns[1] = makeButton(root, "REMOTE", 126, 46, COL_GREEN, COL_CARD, fontBody());
+    lv_obj_set_pos(s_tab_btns[1], 128, 0);
+    lv_obj_add_event_cb(s_tab_btns[1], onBleTabClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(1));
 
-    lv_obj_t *t2 = makeButton(root, "TRACKPAD", 124, 38, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_12);
-    lv_obj_set_pos(t2, 266, 0);
-    lv_obj_add_event_cb(t2, onBleTabClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(2));
+    s_tab_btns[2] = makeButton(root, "MOUSE", 122, 46, COL_AMBER, COL_CARD, fontBody());
+    lv_obj_set_pos(s_tab_btns[2], 260, 0);
+    lv_obj_add_event_cb(s_tab_btns[2], onBleTabClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(2));
 
-    // === PANEL 0: CELLPHONE, TRACKER & SURVEILLANCE RECON ===
+    // === PANEL 0: PHONE & SURVEILLANCE RADAR ===
     s_pan_radar = lv_obj_create(root);
-    lv_obj_set_size(s_pan_radar, SCREEN_W - 20, BODY_H - 64);
-    lv_obj_set_pos(s_pan_radar, 0, 44);
+    lv_obj_set_size(s_pan_radar, CONTENT_W, BODY_H - 60);
+    lv_obj_set_pos(s_pan_radar, 0, 52);
     lv_obj_set_style_bg_opa(s_pan_radar, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_pan_radar, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(s_pan_radar, 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_pan_radar, LV_OBJ_FLAG_SCROLLABLE);
 
-    s_radar_hdr = makeLabel(s_pan_radar, "IDLE", &lv_font_montserrat_14, COL_CYAN);
-    lv_obj_set_pos(s_radar_hdr, 2, 8);
+    s_radar_hdr = makeLabel(s_pan_radar, "0 Phones  -  0 Alerts", fontBody(), COL_CYAN);
+    lv_obj_set_pos(s_radar_hdr, 2, 10);
 
-    lv_obj_t *b_clr = makeButton(s_pan_radar, "CLR", 60, 34, COL_MUTED, COL_CARD_ALT, &lv_font_montserrat_12);
-    lv_obj_align(b_clr, LV_ALIGN_TOP_RIGHT, -88, 0);
-    lv_obj_add_event_cb(b_clr, onBleClear, LV_EVENT_CLICKED, nullptr);
+    s_scan_btn = lv_button_create(s_pan_radar);
+    lv_obj_set_size(s_scan_btn, 98, 40);
+    lv_obj_align(s_scan_btn, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_set_style_bg_color(s_scan_btn, lv_color_hex(0x0A2418), LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_scan_btn, lv_color_hex(COL_GREEN), LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_scan_btn, 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_scan_btn, 10, LV_PART_MAIN);
+    lv_obj_add_event_cb(s_scan_btn, onBleScanToggle, LV_EVENT_CLICKED, nullptr);
+    s_scan_btn_lbl = makeLabel(s_scan_btn, "SCAN", fontBody(), COL_GREEN);
+    lv_obj_center(s_scan_btn_lbl);
 
-    lv_obj_t *b_scn = makeButton(s_pan_radar, "SCAN", 82, 34, COL_GREEN, 0x0A2418, &lv_font_montserrat_14);
-    lv_obj_align(b_scn, LV_ALIGN_TOP_RIGHT, 0, 0);
-    lv_obj_add_event_cb(b_scn, onBleScanToggle, LV_EVENT_CLICKED, nullptr);
+    // 3 Filter Pills (40px tall, 16px text)
+    s_flt_btns[0] = makeButton(s_pan_radar, "ALL", 122, 40, COL_AMBER, COL_CARD, fontCaption());
+    lv_obj_set_pos(s_flt_btns[0], 0, 46);
+    lv_obj_add_event_cb(s_flt_btns[0], onFilterClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(0));
 
-    // Filter Pills: ALL | PHONES | ALERTS (Trackers/Flock/Axon/Meta)
-    lv_obj_t *f0 = makeButton(s_pan_radar, "ALL", 122, 30, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_12);
-    lv_obj_set_pos(f0, 0, 38);
-    lv_obj_add_event_cb(f0, onFilterClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(0));
+    s_flt_btns[1] = makeButton(s_pan_radar, "PHONES", 126, 40, COL_CYAN, COL_CARD, fontCaption());
+    lv_obj_set_pos(s_flt_btns[1], 128, 46);
+    lv_obj_add_event_cb(s_flt_btns[1], onFilterClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(1));
 
-    lv_obj_t *f1 = makeButton(s_pan_radar, "PHONES", 126, 30, COL_CYAN, 0x091A26, &lv_font_montserrat_12);
-    lv_obj_set_pos(f1, 130, 38);
-    lv_obj_add_event_cb(f1, onFilterClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(1));
+    s_flt_btns[2] = makeButton(s_pan_radar, "ALERTS", 122, 40, COL_RED, COL_CARD, fontCaption());
+    lv_obj_set_pos(s_flt_btns[2], 260, 46);
+    lv_obj_add_event_cb(s_flt_btns[2], onFilterClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(2));
 
-    lv_obj_t *f2 = makeButton(s_pan_radar, "ALERTS/CAMS", 126, 30, COL_RED, 0x260A14, &lv_font_montserrat_12);
-    lv_obj_set_pos(f2, 264, 38);
-    lv_obj_add_event_cb(f2, onFilterClick, LV_EVENT_CLICKED, reinterpret_cast<void *>(2));
-
-    // Scrollable Clickable Device List
     s_radar_box = lv_obj_create(s_pan_radar);
-    lv_obj_set_size(s_radar_box, SCREEN_W - 20, BODY_H - 142);
-    lv_obj_set_pos(s_radar_box, 0, 74);
+    lv_obj_set_size(s_radar_box, CONTENT_W, BODY_H - 154);
+    lv_obj_set_pos(s_radar_box, 0, 92);
     lv_obj_set_style_bg_color(s_radar_box, lv_color_hex(COL_CARD), LV_PART_MAIN);
     lv_obj_set_style_border_color(s_radar_box, lv_color_hex(COL_BORDER), LV_PART_MAIN);
-    lv_obj_set_style_radius(s_radar_box, 10, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(s_radar_box, 6, LV_PART_MAIN);
-    lv_obj_set_style_pad_row(s_radar_box, 6, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_radar_box, 12, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_radar_box, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(s_radar_box, 26, LV_PART_MAIN);
+    lv_obj_set_style_pad_row(s_radar_box, 8, LV_PART_MAIN);
     lv_obj_set_flex_flow(s_radar_box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_scroll_dir(s_radar_box, LV_DIR_VER);
 
-    // Target Proximity Lock + Haptic Geiger Card (shown when user taps a device)
-    s_lock_card = makeCard(s_pan_radar, SCREEN_W - 20, BODY_H - 142, COL_CYAN);
-    lv_obj_set_pos(s_lock_card, 0, 74);
+    // Target Proximity Lock Card (big 36px distance + Vibe Finder)
+    s_lock_card = makeCard(s_pan_radar, CONTENT_W, BODY_H - 154, COL_CYAN);
+    lv_obj_set_pos(s_lock_card, 0, 92);
     lv_obj_add_flag(s_lock_card, LV_OBJ_FLAG_HIDDEN);
 
-    s_lock_lbl = makeLabel(s_lock_card, "TARGET LOCKED", &lv_font_montserrat_16, COL_TEXT);
-    lv_obj_set_width(s_lock_lbl, SCREEN_W - 48);
-    lv_obj_set_pos(s_lock_lbl, 2, 2);
+    s_lock_title = makeLabel(s_lock_card, "TARGET LOCKED", fontTitle(), COL_CYAN);
+    lv_obj_align(s_lock_title, LV_ALIGN_TOP_MID, 0, 0);
+
+    s_lock_dist = makeLabel(s_lock_card, "~5 ft", fontHeroSm(), COL_GREEN);
+    lv_obj_align(s_lock_dist, LV_ALIGN_TOP_MID, 0, 32);
+
+    s_lock_meta = makeLabel(s_lock_card, "-60 dBm", fontCaption(), COL_MUTED);
+    lv_obj_align(s_lock_meta, LV_ALIGN_TOP_MID, 0, 78);
 
     s_lock_bar = lv_bar_create(s_lock_card);
-    lv_obj_set_size(s_lock_bar, SCREEN_W - 48, 22);
-    lv_obj_set_pos(s_lock_bar, 2, 118);
+    lv_obj_set_size(s_lock_bar, CONTENT_W - 36, 20);
+    lv_obj_align(s_lock_bar, LV_ALIGN_TOP_MID, 0, 108);
     lv_bar_set_range(s_lock_bar, 0, 100);
     lv_obj_set_style_bg_color(s_lock_bar, lv_color_hex(0x142030), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_lock_bar, lv_color_hex(COL_GREEN), LV_PART_INDICATOR);
     lv_obj_set_style_radius(s_lock_bar, 8, LV_PART_MAIN);
 
     lv_obj_t *b_geig = lv_button_create(s_lock_card);
-    lv_obj_set_size(b_geig, 166, 52);
-    lv_obj_align(b_geig, LV_ALIGN_BOTTOM_LEFT, 0, -4);
+    lv_obj_set_size(b_geig, 164, 52);
+    lv_obj_align(b_geig, LV_ALIGN_BOTTOM_LEFT, 4, 0);
     lv_obj_set_style_bg_color(b_geig, lv_color_hex(0x0A2418), LV_PART_MAIN);
     lv_obj_set_style_border_color(b_geig, lv_color_hex(COL_GREEN), LV_PART_MAIN);
     lv_obj_set_style_border_width(b_geig, 2, LV_PART_MAIN);
-    lv_obj_set_style_radius(b_geig, 10, LV_PART_MAIN);
+    lv_obj_set_style_radius(b_geig, 12, LV_PART_MAIN);
     lv_obj_add_event_cb(b_geig, onToggleGeiger, LV_EVENT_CLICKED, nullptr);
-    s_geiger_lbl = makeLabel(b_geig, "PING: OFF", &lv_font_montserrat_16, COL_GREEN);
+    s_geiger_lbl = makeLabel(b_geig, "VIBE: OFF", fontBody(), COL_GREEN);
     lv_obj_center(s_geiger_lbl);
 
-    lv_obj_t *b_unlk = makeButton(s_lock_card, "BACK TO LIST", 166, 52, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_align(b_unlk, LV_ALIGN_BOTTOM_RIGHT, 0, -4);
+    lv_obj_t *b_unlk = makeButton(s_lock_card, "BACK", 164, 52, COL_AMBER, COL_CARD_ALT, fontBody());
+    lv_obj_align(b_unlk, LV_ALIGN_BOTTOM_RIGHT, -4, 0);
     lv_obj_add_event_cb(b_unlk, onUnlockTarget, LV_EVENT_CLICKED, nullptr);
 
     // === PANEL 1: CAMERA SHUTTER + MEDIA REMOTE + MACROS ===
     s_pan_hid = lv_obj_create(root);
-    lv_obj_set_size(s_pan_hid, SCREEN_W - 20, BODY_H - 64);
-    lv_obj_set_pos(s_pan_hid, 0, 46);
+    lv_obj_set_size(s_pan_hid, CONTENT_W, BODY_H - 60);
+    lv_obj_set_pos(s_pan_hid, 0, 52);
     lv_obj_set_style_bg_opa(s_pan_hid, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_pan_hid, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(s_pan_hid, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(s_pan_hid, 28, LV_PART_MAIN);
     lv_obj_set_scroll_dir(s_pan_hid, LV_DIR_VER);
 
-    s_hid_status = makeLabel(s_pan_hid, "NOT PAIRED", &lv_font_montserrat_14, COL_AMBER);
+    s_hid_status = makeLabel(s_pan_hid, "Tap [PAIR] -> Phone BT", fontCaption(), COL_AMBER);
     lv_obj_set_pos(s_hid_status, 2, 10);
 
-    lv_obj_t *b_pair = makeButton(s_pan_hid, "PAIR BT", 112, 36, COL_CYAN, 0x0A2230, &lv_font_montserrat_14);
+    lv_obj_t *b_pair = makeButton(s_pan_hid, "PAIR", 98, 40, COL_CYAN, 0x0A2230, fontBody());
     lv_obj_align(b_pair, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_add_event_cb(b_pair, onHidAdvToggle, LV_EVENT_CLICKED, nullptr);
 
-    // Giant Wireless Camera Shutter Hero Button!
-    lv_obj_t *b_cam = makeButton(s_pan_hid, "SNAP PHOTO (CAMERA SHUTTER)", SCREEN_W - 20, 68,
-                                 COL_GREEN, 0x0A281A, &lv_font_montserrat_18);
-    lv_obj_set_pos(b_cam, 0, 46);
+    lv_obj_t *b_cam = makeButton(s_pan_hid, "SNAP PHOTO (CAMERA)", CONTENT_W, 62, COL_GREEN, 0x0A281A, fontBtn());
+    lv_obj_set_pos(b_cam, 0, 48);
     lv_obj_add_event_cb(b_cam, onCameraSnap, LV_EVENT_CLICKED, nullptr);
 
-    // Media Transport Controls
-    lv_obj_t *m_prev = makeButton(s_pan_hid, "<< PREV", 124, 52, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(m_prev, 0, 124);
+    lv_obj_t *m_prev = makeButton(s_pan_hid, "PREV", 122, 52, COL_CYAN, COL_CARD_ALT, fontBody());
+    lv_obj_set_pos(m_prev, 0, 118);
     lv_obj_add_event_cb(m_prev, onMediaKey, LV_EVENT_CLICKED, const_cast<char *>("MEDIA_PREV"));
 
-    lv_obj_t *m_play = makeButton(s_pan_hid, "PLAY/PAUSE", 128, 52, COL_PURPLE, 0x1A102E, &lv_font_montserrat_14);
-    lv_obj_set_pos(m_play, 131, 124);
+    lv_obj_t *m_play = makeButton(s_pan_hid, "PLAY", 126, 52, COL_PURPLE, 0x1A102E, fontBody());
+    lv_obj_set_pos(m_play, 128, 118);
     lv_obj_add_event_cb(m_play, onMediaKey, LV_EVENT_CLICKED, const_cast<char *>("MEDIA_PLAY"));
 
-    lv_obj_t *m_next = makeButton(s_pan_hid, "NEXT >>", 124, 52, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(m_next, 266, 124);
+    lv_obj_t *m_next = makeButton(s_pan_hid, "NEXT", 122, 52, COL_CYAN, COL_CARD_ALT, fontBody());
+    lv_obj_set_pos(m_next, 260, 118);
     lv_obj_add_event_cb(m_next, onMediaKey, LV_EVENT_CLICKED, const_cast<char *>("MEDIA_NEXT"));
 
-    lv_obj_t *m_vdn = makeButton(s_pan_hid, "VOL -", 124, 46, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(m_vdn, 0, 184);
+    lv_obj_t *m_vdn = makeButton(s_pan_hid, "VOL -", 122, 48, COL_AMBER, COL_CARD_ALT, fontBody());
+    lv_obj_set_pos(m_vdn, 0, 178);
     lv_obj_add_event_cb(m_vdn, onMediaKey, LV_EVENT_CLICKED, const_cast<char *>("MEDIA_VOL_DN"));
 
-    lv_obj_t *m_mute = makeButton(s_pan_hid, "MUTE", 128, 46, COL_RED, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(m_mute, 131, 184);
+    lv_obj_t *m_mute = makeButton(s_pan_hid, "MUTE", 126, 48, COL_RED, COL_CARD_ALT, fontBody());
+    lv_obj_set_pos(m_mute, 128, 178);
     lv_obj_add_event_cb(m_mute, onMediaKey, LV_EVENT_CLICKED, const_cast<char *>("MEDIA_MUTE"));
 
-    lv_obj_t *m_vup = makeButton(s_pan_hid, "VOL +", 124, 46, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(m_vup, 266, 184);
+    lv_obj_t *m_vup = makeButton(s_pan_hid, "VOL +", 122, 48, COL_AMBER, COL_CARD_ALT, fontBody());
+    lv_obj_set_pos(m_vup, 260, 178);
     lv_obj_add_event_cb(m_vup, onMediaKey, LV_EVENT_CLICKED, const_cast<char *>("MEDIA_VOL_UP"));
 
-    // Custom Macros below
     auto cfg = ConfigStore::instance().get();
     for (size_t i = 0; i < cfg.ble_macros.size(); ++i) {
         int col = static_cast<int>(i % 2);
         int row = static_cast<int>(i / 2);
-        lv_obj_t *mb = makeButton(s_pan_hid, cfg.ble_macros[i].name.c_str(), 188, 52,
-                                  (col == 0) ? COL_CYAN : COL_GREEN, COL_CARD, &lv_font_montserrat_14);
-        lv_obj_set_pos(mb, col * 202, 244 + row * 62);
+        lv_obj_t *mb = makeButton(s_pan_hid, cfg.ble_macros[i].name.c_str(), 185, 52,
+                                  (col == 0) ? COL_CYAN : COL_GREEN, COL_CARD, fontCaption());
+        lv_obj_set_pos(mb, col * 197, 236 + row * 60);
         lv_obj_add_event_cb(mb, onMacroFire, LV_EVENT_CLICKED, reinterpret_cast<void *>(i));
     }
 
     // === PANEL 2: WIRELESS TOUCHPAD / MOUSE ===
     s_pan_pad = lv_obj_create(root);
-    lv_obj_set_size(s_pan_pad, SCREEN_W - 20, BODY_H - 64);
-    lv_obj_set_pos(s_pan_pad, 0, 46);
+    lv_obj_set_size(s_pan_pad, CONTENT_W, BODY_H - 60);
+    lv_obj_set_pos(s_pan_pad, 0, 52);
     lv_obj_set_style_bg_opa(s_pan_pad, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_pan_pad, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(s_pan_pad, 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_pan_pad, LV_OBJ_FLAG_SCROLLABLE);
 
-    s_pad_status = makeLabel(s_pan_pad, "NOT PAIRED", &lv_font_montserrat_14, COL_AMBER);
+    s_pad_status = makeLabel(s_pan_pad, "Tap [PAIR] -> Phone BT", fontCaption(), COL_AMBER);
     lv_obj_set_pos(s_pad_status, 2, 10);
 
-    lv_obj_t *b_pair2 = makeButton(s_pan_pad, "PAIR BT", 112, 36, COL_CYAN, 0x0A2230, &lv_font_montserrat_14);
+    lv_obj_t *b_pair2 = makeButton(s_pan_pad, "PAIR", 98, 40, COL_CYAN, 0x0A2230, fontBody());
     lv_obj_align(b_pair2, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_add_event_cb(b_pair2, onHidAdvToggle, LV_EVENT_CLICKED, nullptr);
 
-    // Interactive Trackpad Touch Surface
     lv_obj_t *pad = lv_obj_create(s_pan_pad);
-    lv_obj_set_size(pad, SCREEN_W - 20, 232);
-    lv_obj_set_pos(pad, 0, 44);
+    lv_obj_set_size(pad, CONTENT_W, 218);
+    lv_obj_set_pos(pad, 0, 46);
     lv_obj_set_style_bg_color(pad, lv_color_hex(0x070D17), LV_PART_MAIN);
     lv_obj_set_style_border_color(pad, lv_color_hex(COL_CYAN), LV_PART_MAIN);
     lv_obj_set_style_border_width(pad, 2, LV_PART_MAIN);
@@ -527,29 +561,27 @@ AppScreen buildBleRadarApp(lv_obj_t *parent)
     lv_obj_add_flag(pad, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(pad, onTrackpadEvent, LV_EVENT_ALL, nullptr);
 
-    lv_obj_t *plbl = makeLabel(pad, "WIRELESS TRACKPAD\nDRAG FINGER TO MOVE CURSOR",
-                               &lv_font_montserrat_16, COL_MUTED);
+    lv_obj_t *plbl = makeLabel(pad, "WIRELESS TRACKPAD\nDrag finger to move cursor", fontBody(), COL_MUTED);
     lv_obj_set_style_text_align(plbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_center(plbl);
-    lv_obj_clear_flag(plbl, LV_OBJ_FLAG_CLICKABLE);
 
-    // Mouse Click & Scroll Row
-    lv_obj_t *b_lclk = makeButton(s_pan_pad, "LEFT CLICK", 136, 54, COL_GREEN, 0x0A2418, &lv_font_montserrat_14);
-    lv_obj_set_pos(b_lclk, 0, 286);
+    lv_obj_t *b_lclk = makeButton(s_pan_pad, "LEFT", 112, 54, COL_GREEN, 0x0A2418, fontBody());
+    lv_obj_align(b_lclk, LV_ALIGN_BOTTOM_LEFT, 10, 0);
     lv_obj_add_event_cb(b_lclk, onMouseBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(1));
 
-    lv_obj_t *b_rclk = makeButton(s_pan_pad, "RIGHT CLICK", 136, 54, COL_AMBER, COL_CARD_ALT, &lv_font_montserrat_14);
-    lv_obj_set_pos(b_rclk, 144, 286);
+    lv_obj_t *b_rclk = makeButton(s_pan_pad, "RIGHT", 112, 54, COL_AMBER, COL_CARD_ALT, fontBody());
+    lv_obj_align(b_rclk, LV_ALIGN_BOTTOM_LEFT, 130, 0);
     lv_obj_add_event_cb(b_rclk, onMouseBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(2));
 
-    lv_obj_t *b_sup = makeButton(s_pan_pad, "UP", 48, 54, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_12);
-    lv_obj_set_pos(b_sup, 288, 286);
+    lv_obj_t *b_sup = makeButton(s_pan_pad, "UP", 60, 54, COL_CYAN, COL_CARD_ALT, fontCaption());
+    lv_obj_align(b_sup, LV_ALIGN_BOTTOM_RIGHT, -74, 0);
     lv_obj_add_event_cb(b_sup, onMouseBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(3));
 
-    lv_obj_t *b_sdn = makeButton(s_pan_pad, "DN", 48, 54, COL_CYAN, COL_CARD_ALT, &lv_font_montserrat_12);
-    lv_obj_set_pos(b_sdn, 342, 286);
+    lv_obj_t *b_sdn = makeButton(s_pan_pad, "DN", 60, 54, COL_CYAN, COL_CARD_ALT, fontCaption());
+    lv_obj_align(b_sdn, LV_ALIGN_BOTTOM_RIGHT, -10, 0);
     lv_obj_add_event_cb(b_sdn, onMouseBtn, LV_EVENT_CLICKED, reinterpret_cast<void *>(4));
 
+    updateFilterPills();
     setBleTab(0);
     BleRadar::instance().startScan();
     refreshBleUi(nullptr);

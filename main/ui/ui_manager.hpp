@@ -31,11 +31,14 @@ public:
     static UiManager &instance();
 
     void init(lv_display_t *disp);
+    // Always safe to call from LVGL click/event callbacks (defers screen rebuild via lv_async_call)
     void openApp(AppId app);
     void goBack();
     AppId currentApp() const;
     bool isNavGuarded() const;
     void showToast(const std::string &msg, uint32_t color_hex = 0x00F0FF);
+    void showHelpModal(const std::string &title, const std::string &body);
+    void hideHelpModal();
     void toggleFlashlightOverlay();
     void refreshTheme();
 
@@ -43,6 +46,8 @@ private:
     UiManager() = default;
     void buildShell();
     void clearActiveApp();
+    void openAppImmediate(AppId app);
+    friend void asyncOpenPendingApp(void *);
 };
 
 AppScreen buildWatchfaceApp(lv_obj_t *parent);

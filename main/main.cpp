@@ -46,21 +46,21 @@ void showSplash(lv_display_t *disp)
     lv_obj_t *brand = cipher::ui::makeLabel(s_splash, "CIPHER//OS", &lv_font_montserrat_36, cipher::ui::COL_CYAN);
     lv_obj_align(brand, LV_ALIGN_CENTER, 0, -90);
 
-    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK WATCH  v2.4.0",
-                                          &lv_font_montserrat_14, cipher::ui::COL_GREEN);
-    lv_obj_align(sub, LV_ALIGN_CENTER, 0, -44);
+    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK  v3.0.0",
+                                          &lv_font_montserrat_16, cipher::ui::COL_GREEN);
+    lv_obj_align(sub, LV_ALIGN_CENTER, 0, -42);
 
     s_bar = lv_bar_create(s_splash);
-    lv_obj_set_size(s_bar, AMOLED_WIDTH - 100, 10);
+    lv_obj_set_size(s_bar, AMOLED_WIDTH - 100, 12);
     lv_obj_align(s_bar, LV_ALIGN_CENTER, 0, 24);
     lv_bar_set_range(s_bar, 0, 100);
     lv_obj_set_style_bg_color(s_bar, lv_color_hex(0x162233), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_bar, lv_color_hex(cipher::ui::COL_CYAN), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(s_bar, 5, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_bar, 5, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s_bar, 6, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_bar, 6, LV_PART_INDICATOR);
 
-    s_stage_lbl = cipher::ui::makeLabel(s_splash, "BOOTING KERNEL...", &lv_font_montserrat_14, cipher::ui::COL_MUTED);
-    lv_obj_align(s_stage_lbl, LV_ALIGN_CENTER, 0, 56);
+    s_stage_lbl = cipher::ui::makeLabel(s_splash, "BOOTING KERNEL...", &lv_font_montserrat_16, cipher::ui::COL_MUTED);
+    lv_obj_align(s_stage_lbl, LV_ALIGN_CENTER, 0, 58);
 
     lv_refr_now(disp);
     lvgl_port_unlock();
