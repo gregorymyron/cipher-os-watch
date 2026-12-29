@@ -162,11 +162,12 @@ esp_err_t ConfigStore::load()
             migrated = true;
             ESP_LOGI(TAG, "Migrated legacy config -> disabled phantom shake_to_ai");
         }
-        if (s_cfg.cfg_ver < 235) {
+        if (s_cfg.cfg_ver < 236) {
+            s_cfg.shake_to_ai = false;
             s_cfg.ap_always_on = true;
-            s_cfg.cfg_ver = 235;
+            s_cfg.cfg_ver = 236;
             migrated = true;
-            ESP_LOGI(TAG, "Migrated config -> ensured CIPHER-WATCH AP (192.168.4.1) enabled");
+            ESP_LOGI(TAG, "Migrated config v236 -> shake_to_ai=false, ap_always_on=true");
         }
         xSemaphoreGive(s_mux);
         if (migrated && loaded_nvs) {

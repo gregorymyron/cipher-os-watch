@@ -709,20 +709,25 @@ void BoardHal::pollImu(int64_t now_us)
     xSemaphoreGive(s_i2c_mux);
     if (err != ESP_OK) return;
 
-    float mag = std::sqrt(raw.accelX * raw.accelX + raw.accelY * raw.accelY + raw.accelZ * raw.accelZ);
-    float pitch = std::atan2(raw.accelX, std::sqrt(raw.accelY * raw.accelY + raw.accelZ * raw.accelZ)) * 57.29578f;
-    float roll  = std::atan2(raw.accelY, raw.accelZ) * 57.29578f;
+    // waveshare__qmi8658 returns milli-g (1000.0 = 1g) when accel_unit_mps2=false -> convert to true g
+    float ax_g = raw.accelX * 0.001f;
+    float ay_g = raw.accelY * 0.001f;
+    float az_g = raw.accelZ * 0.001f;
+
+    float mag = std::sqrt(ax_g * ax_g + ay_g * ay_g + az_g * az_g);
+    float pitch = std::atan2(ax_g, std::sqrt(ay_g * ay_g + az_g * az_g)) * 57.29578f;
+    float roll  = std::atan2(ay_g, az_g) * 57.29578f;
 
     bool haptic_quiet = (now_us < s_haptic_quiet_until_us.load());
     bool step_detected = false;
-    if (!haptic_quiet && prev_mag <= 1.25f && mag > 1.25f && (now_us - last_step_us) > 340000) {
+    if (!haptic_quiet && prev_mag <= 1.28f && mag > 1.28f && (now_us - last_step_us) > 340000) {
         last_step_us = now_us;
         step_detected = true;
     }
     prev_mag = mag;
 
-    // Optional double-shake gesture (disabled by default; suppressed during haptic buzz)
-    if (!haptic_quiet && s_double_shake_en.load() && mag > 3.8f && (now_us - last_shake_us) > 180000) {
+    // Optional double-shake gesture (disabled by default; true g threshold > 3.2g + haptic suppression)
+    if (!haptic_quiet && s_double_shake_en.load() && mag > 3.2f && (now_us - last_shake_us) > 180000) {
         if ((now_us - last_shake_us) < 600000) {
             shake_count++;
             if (shake_count >= 2) {
@@ -736,7 +741,7 @@ void BoardHal::pollImu(int64_t now_us)
     }
 
     // Wrist-raise wake: watch transitions from tilted away to facing user (~flat)
-    bool facing_user = (std::fabs(pitch) < 35.0f && std::fabs(roll) < 35.0f && raw.accelZ > 0.65f);
+    bool facing_user = (std::fabs(pitch) < 35.0f && std::fabs(roll) < 35.0f && az_g > 0.65f);
     if (s_wrist_wake.load() && s_screen_asleep.load() && was_tilted_away && facing_user) {
         setScreenSleep(false);
         emitEvent(ButtonEvent::WristWake);
@@ -751,9 +756,9 @@ void BoardHal::pollImu(int64_t now_us)
     s_imu_raw_pitch = pitch;
     s_imu_raw_roll  = roll;
     s_imu_data.imu_ok = true;
-    s_imu_data.ax = raw.accelX;
-    s_imu_data.ay = raw.accelY;
-    s_imu_data.az = raw.accelZ;
+    s_imu_data.ax = ax_g;
+    s_imu_data.ay = ay_g;
+    s_imu_data.az = az_g;
     s_imu_data.gx = raw.gyroX;
     s_imu_data.gy = raw.gyroY;
     s_imu_data.gz = raw.gyroZ;
@@ -767,6 +772,7 @@ void BoardHal::pollImu(int64_t now_us)
 
 void BoardHal::pollButtons(int64_t now_us)
 {
+    static bool boot_seen_idle = false;
     static bool boot_down = false;
     static bool boot_long_fired = false;
     static int64_t boot_press_us = 0;
@@ -776,6 +782,10 @@ void BoardHal::pollButtons(int64_t now_us)
     static int pwr_clicks = 0;
 
     bool boot_now = (gpio_get_level(PIN_BOOT_BTN) == 0);
+    if (!boot_seen_idle) {
+        if (!boot_now) boot_seen_idle = true;
+        boot_now = false;
+    }
     if (boot_now && !boot_down) {
         boot_down = true;
         boot_long_fired = false;

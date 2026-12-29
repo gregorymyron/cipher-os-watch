@@ -70,7 +70,7 @@ th{color:var(--cyn);font-size:11px}
 .tag.up{color:var(--grn);border-color:var(--grn)}
 .tag.loc{color:var(--amb);border-color:var(--amb)}
 </style></head><body>
-<h1><span>CIPHER//OS v2.3.5</span><span class="badge" id="hdr">ONLINE</span></h1>
+<h1><span>CIPHER//OS v2.3.6</span><span class="badge" id="hdr">ONLINE</span></h1>
 <div id="toast" class="toast"></div>
 <div class="tabs">
   <div class="tab active" onclick="showTab('tele',this)">TELEMETRY</div>

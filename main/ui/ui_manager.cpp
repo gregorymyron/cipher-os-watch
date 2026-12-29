@@ -179,7 +179,9 @@ void asyncButtonDispatch(void *arg)
             ui.toggleFlashlightOverlay();
             break;
         case ButtonEvent::DoubleShake:
-            if (ui.currentApp() != AppId::AiGhost) {
+            if (ui.currentApp() != AppId::AiGhost &&
+                ui.currentApp() != AppId::WifiRecon &&
+                ui.currentApp() != AppId::Settings) {
                 ui.openApp(AppId::AiGhost);
                 ui.showToast("GHOST AI", COL_PURPLE);
             }
