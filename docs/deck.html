@@ -194,7 +194,7 @@ function aiPreset(p){
   if(p==='free'){$('llm_url').value='https://text.pollinations.ai/openai';$('llm_model').value='openai';$('llm_api_key').value='';}
   if(p==='ollama'){$('llm_url').value='http://192.168.0.100:11434/v1/chat/completions';$('llm_model').value='llama3.1';$('llm_api_key').value='';}
   if(p==='openrouter'){$('llm_url').value='https://openrouter.ai/api/v1/chat/completions';$('llm_model').value='mistralai/mistral-small-24b-instruct-2501';}
-  if(p==='groq'){$('llm_url').value='https://api.groq.com/openai/v1/chat/completions';$('llm_model').value='llama-3.3-70b-versatile';$('stt_url').value='https://api.groq.com/openai/v1/audio/transcriptions';$('stt_model').value='whisper-large-v3-turbo';}
+  if(p==='groq'){$('llm_url').value='https://api.groq.com/openai/v1/chat/completions';$('llm_model').value='openai/gpt-oss-20b';$('stt_url').value='https://api.groq.com/openai/v1/audio/transcriptions';$('stt_model').value='whisper-large-v3-turbo';}
   if(p==='openai'){$('llm_url').value='https://api.openai.com/v1/chat/completions';$('llm_model').value='gpt-4o-mini';$('stt_url').value='https://api.openai.com/v1/audio/transcriptions';$('stt_model').value='whisper-1';}
   toast('AI preset filled — paste API key & tap Save AI Config');
 }

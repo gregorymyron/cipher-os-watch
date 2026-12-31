@@ -63,6 +63,39 @@ bool isHttpsUrl(const std::string &url)
     return url.rfind("https://", 0) == 0;
 }
 
+constexpr char HTTP_USER_AGENT[] = "curl/8.7.1";
+
+std::string trimStr(const std::string &s)
+{
+    size_t b = 0;
+    while (b < s.size() && (std::isspace(static_cast<unsigned char>(s[b])) || s[b] == '"' || s[b] == '\'')) {
+        ++b;
+    }
+    size_t e = s.size();
+    while (e > b && (std::isspace(static_cast<unsigned char>(s[e - 1])) || s[e - 1] == '"' || s[e - 1] == '\'')) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+std::string stripThinkTags(std::string s)
+{
+    while (true) {
+        size_t a = s.find("<think>");
+        if (a == std::string::npos) break;
+        size_t b = s.find("</think>", a);
+        if (b == std::string::npos) {
+            s.erase(a);
+            break;
+        }
+        s.erase(a, (b + 8) - a);
+    }
+    size_t p = 0;
+    while (p < s.size() && std::isspace(static_cast<unsigned char>(s[p]))) ++p;
+    if (p > 0) s.erase(0, p);
+    return s;
+}
+
 struct SyncResult {
     SemaphoreHandle_t done_sem = nullptr;
     std::string reply;
@@ -262,17 +295,19 @@ std::string AiAgent::transcribeWav(const std::vector<uint8_t> &wav, std::string 
 {
     auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
     const OsConfig &cfg = *cfgp;
-    if (cfg.stt_url.empty()) {
+    std::string stt_url = trimStr(cfg.stt_url);
+    std::string stt_model = trimStr(cfg.stt_model);
+    if (stt_url.empty()) {
         err_out = "STT URL not configured";
         return {};
     }
-    std::string api_key = cfg.stt_api_key.empty() ? cfg.llm_api_key : cfg.stt_api_key;
+    std::string api_key = trimStr(cfg.stt_api_key.empty() ? cfg.llm_api_key : cfg.stt_api_key);
 
     const std::string boundary = "----CipherWatchBoundary7MA4YWxk";
     std::string head =
         "--" + boundary + "\r\n"
         "Content-Disposition: form-data; name=\"model\"\r\n\r\n" +
-        cfg.stt_model + "\r\n"
+        stt_model + "\r\n"
         "--" + boundary + "\r\n"
         "Content-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n"
         "Content-Type: audio/wav\r\n\r\n";
@@ -291,12 +326,13 @@ std::string AiAgent::transcribeWav(const std::vector<uint8_t> &wav, std::string 
     HttpAccum acc;
     acc.max_bytes = 64 * 1024;
     esp_http_client_config_t hcfg = {};
-    hcfg.url = cfg.stt_url.c_str();
+    hcfg.url = stt_url.c_str();
     hcfg.method = HTTP_METHOD_POST;
     hcfg.timeout_ms = 25000;
+    hcfg.user_agent = HTTP_USER_AGENT;
     hcfg.event_handler = httpEventCb;
     hcfg.user_data = &acc;
-    if (isHttpsUrl(cfg.stt_url)) {
+    if (isHttpsUrl(stt_url)) {
         hcfg.crt_bundle_attach = esp_crt_bundle_attach;
     }
 
@@ -309,6 +345,7 @@ std::string AiAgent::transcribeWav(const std::vector<uint8_t> &wav, std::string 
 
     std::string ctype = "multipart/form-data; boundary=" + boundary;
     esp_http_client_set_header(client, "Content-Type", ctype.c_str());
+    esp_http_client_set_header(client, "Accept", "application/json");
     if (!api_key.empty()) {
         std::string auth = "Bearer " + api_key;
         esp_http_client_set_header(client, "Authorization", auth.c_str());
@@ -320,18 +357,18 @@ std::string AiAgent::transcribeWav(const std::vector<uint8_t> &wav, std::string 
     esp_http_client_cleanup(client);
     free(payload);
 
-    if (code == 401 || code == 403) {
-        err_out = "Voice-to-Text needs a Groq/OpenAI API key — tap [Type] to chat free right now!";
-        return {};
-    }
+    std::string body(acc.body.begin(), acc.body.end());
     if (err != ESP_OK || code < 200 || code >= 300) {
-        char buf[96];
-        std::snprintf(buf, sizeof(buf), "STT HTTP %d (%s)", code, esp_err_to_name(err));
+        char buf[180];
+        if (!body.empty()) {
+            std::snprintf(buf, sizeof(buf), "STT HTTP %d: %.120s", code, body.c_str());
+        } else {
+            std::snprintf(buf, sizeof(buf), "STT HTTP %d (%s)", code, esp_err_to_name(err));
+        }
         err_out = buf;
         return {};
     }
 
-    std::string body(acc.body.begin(), acc.body.end());
     cJSON *root = cJSON_Parse(body.c_str());
     std::string text;
     if (root) {
@@ -351,15 +388,27 @@ std::string AiAgent::chatCompletion(const std::string &user_text, std::string &e
 {
     auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
     const OsConfig &cfg = *cfgp;
-    if (cfg.llm_url.empty()) {
-        err_out = "Set LLM URL in Web Portal (192.168.4.1)";
+    std::string llm_url = trimStr(cfg.llm_url);
+    std::string llm_model = trimStr(cfg.llm_model);
+    std::string llm_key = trimStr(cfg.llm_api_key);
+    if (llm_url.empty()) {
+        err_out = "Set LLM URL in Web Deck";
         return {};
     }
 
+    bool is_reasoning_model =
+        (llm_model.find("gpt-oss") != std::string::npos ||
+         llm_model.find("qwen3") != std::string::npos);
+
     cJSON *root = cJSON_CreateObject();
-    cJSON_AddStringToObject(root, "model", cfg.llm_model.c_str());
+    cJSON_AddStringToObject(root, "model", llm_model.c_str());
     cJSON_AddNumberToObject(root, "temperature", cfg.temperature);
-    cJSON_AddNumberToObject(root, "max_tokens", cfg.max_tokens);
+    int out_tokens = cfg.max_tokens > 0 ? cfg.max_tokens : 320;
+    if (is_reasoning_model && out_tokens < 640) out_tokens = 640;
+    cJSON_AddNumberToObject(root, "max_tokens", out_tokens);
+    if (is_reasoning_model) {
+        cJSON_AddStringToObject(root, "reasoning_effort", "low");
+    }
 
     cJSON *msgs = cJSON_AddArrayToObject(root, "messages");
     {
@@ -394,12 +443,13 @@ std::string AiAgent::chatCompletion(const std::string &user_text, std::string &e
     HttpAccum acc;
     acc.max_bytes = 128 * 1024;
     esp_http_client_config_t hcfg = {};
-    hcfg.url = cfg.llm_url.c_str();
+    hcfg.url = llm_url.c_str();
     hcfg.method = HTTP_METHOD_POST;
     hcfg.timeout_ms = 35000;
+    hcfg.user_agent = HTTP_USER_AGENT;
     hcfg.event_handler = httpEventCb;
     hcfg.user_data = &acc;
-    if (isHttpsUrl(cfg.llm_url)) {
+    if (isHttpsUrl(llm_url)) {
         hcfg.crt_bundle_attach = esp_crt_bundle_attach;
     }
 
@@ -411,8 +461,9 @@ std::string AiAgent::chatCompletion(const std::string &user_text, std::string &e
     }
 
     esp_http_client_set_header(client, "Content-Type", "application/json");
-    if (!cfg.llm_api_key.empty()) {
-        std::string auth = "Bearer " + cfg.llm_api_key;
+    esp_http_client_set_header(client, "Accept", "application/json");
+    if (!llm_key.empty()) {
+        std::string auth = "Bearer " + llm_key;
         esp_http_client_set_header(client, "Authorization", auth.c_str());
     }
     esp_http_client_set_post_field(client, body_str, static_cast<int>(std::strlen(body_str)));
@@ -423,18 +474,23 @@ std::string AiAgent::chatCompletion(const std::string &user_text, std::string &e
     cJSON_free(body_str);
 
     std::string resp_str(acc.body.begin(), acc.body.end());
-    if (code == 401 || code == 403) {
-        err_out = "API key missing or rejected (HTTP " + std::to_string(code) +
-                  "). Pick 'Free AI (No Key)' preset or paste a valid API key!";
-        return {};
-    }
     if (err != ESP_OK || code < 200 || code >= 300) {
         if (code == 0) {
-            err_out = "Cannot reach " + cfg.llm_url + " (" + esp_err_to_name(err) +
+            err_out = "Cannot reach " + llm_url + " (" + esp_err_to_name(err) +
                       "). Check Wi-Fi or server IP.";
         } else {
-            char buf[180];
-            std::snprintf(buf, sizeof(buf), "LLM HTTP %d: %.120s", code, resp_str.c_str());
+            // Try to extract concise provider error message if JSON
+            std::string detail;
+            cJSON *ej = cJSON_Parse(resp_str.c_str());
+            if (ej) {
+                cJSON *eo = cJSON_GetObjectItemCaseSensitive(ej, "error");
+                cJSON *em = eo ? cJSON_GetObjectItemCaseSensitive(eo, "message") : nullptr;
+                if (cJSON_IsString(em) && em->valuestring) detail = em->valuestring;
+                cJSON_Delete(ej);
+            }
+            if (detail.empty()) detail = resp_str;
+            char buf[200];
+            std::snprintf(buf, sizeof(buf), "HTTP %d: %.140s", code, detail.c_str());
             err_out = buf;
         }
         return {};
@@ -451,6 +507,12 @@ std::string AiAgent::chatCompletion(const std::string &user_text, std::string &e
             if (cJSON_IsString(content) && content->valuestring) {
                 reply = content->valuestring;
             }
+            if (reply.empty() && msg) {
+                cJSON *reas = cJSON_GetObjectItemCaseSensitive(msg, "reasoning");
+                if (cJSON_IsString(reas) && reas->valuestring) {
+                    reply = reas->valuestring;
+                }
+            }
         }
         // Fallback for Ollama native /api/chat shape
         if (reply.empty()) {
@@ -463,19 +525,22 @@ std::string AiAgent::chatCompletion(const std::string &user_text, std::string &e
         cJSON_Delete(j);
     }
 
+    reply = stripThinkTags(std::move(reply));
     if (reply.empty()) {
-        err_out = "Could not parse LLM response";
+        err_out = "Empty LLM response";
     }
     return reply;
 }
 
 void AiAgent::speakReplyIfEnabled(const std::string &reply_text)
 {
-    OsConfig cfg = ConfigStore::instance().get();
-    if (!cfg.tts_enabled || cfg.tts_url.empty() || reply_text.empty()) return;
+    auto cfgp = std::make_unique<OsConfig>(ConfigStore::instance().get());
+    const OsConfig &cfg = *cfgp;
+    std::string tts_url = trimStr(cfg.tts_url);
+    if (!cfg.tts_enabled || tts_url.empty() || reply_text.empty()) return;
 
     setState(AiState::Speaking, "SPEAKING...");
-    std::string api_key = cfg.tts_api_key.empty() ? cfg.llm_api_key : cfg.tts_api_key;
+    std::string api_key = trimStr(cfg.tts_api_key.empty() ? cfg.llm_api_key : cfg.tts_api_key);
 
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "model", cfg.tts_model.c_str());
@@ -489,12 +554,13 @@ void AiAgent::speakReplyIfEnabled(const std::string &reply_text)
     HttpAccum acc;
     acc.max_bytes = 1024 * 1024; // up to 1 MB audio in PSRAM (~20s @ 24kHz mono)
     esp_http_client_config_t hcfg = {};
-    hcfg.url = cfg.tts_url.c_str();
+    hcfg.url = tts_url.c_str();
     hcfg.method = HTTP_METHOD_POST;
     hcfg.timeout_ms = 25000;
+    hcfg.user_agent = HTTP_USER_AGENT;
     hcfg.event_handler = httpEventCb;
     hcfg.user_data = &acc;
-    if (isHttpsUrl(cfg.tts_url)) {
+    if (isHttpsUrl(tts_url)) {
         hcfg.crt_bundle_attach = esp_crt_bundle_attach;
     }
 

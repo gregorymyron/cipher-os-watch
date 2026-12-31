@@ -169,6 +169,12 @@ esp_err_t ConfigStore::load()
             migrated = true;
             ESP_LOGI(TAG, "Migrated config v236 -> shake_to_ai=false, ap_always_on=true");
         }
+        if (s_cfg.llm_url.find("api.groq.com") != std::string::npos &&
+            (s_cfg.llm_model == "llama-3.3-70b-versatile" || s_cfg.llm_model == "llama-3.1-8b-instant")) {
+            s_cfg.llm_model = "openai/gpt-oss-20b";
+            migrated = true;
+            ESP_LOGI(TAG, "Migrated Groq Enterprise-only Llama model -> openai/gpt-oss-20b");
+        }
         xSemaphoreGive(s_mux);
         if (migrated && loaded_nvs) {
             commitToFlashNow();

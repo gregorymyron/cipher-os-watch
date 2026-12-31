@@ -32,7 +32,7 @@ httpd_handle_t s_server = nullptr;
 
 static const char INDEX_HTML[] = R"HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CIPHER//OS v3.0.0 Command Deck</title>
+<title>CIPHER//OS v3.0.1 Command Deck</title>
 <style>
 :root{--bg:#06090f;--card:#0e1520;--bdr:#1e2d40;--cyn:#00f0ff;--grn:#00ff88;--amb:#ffb000;--red:#ff2a55;--pur:#b86bff;--txt:#e6f1ff;--mut:#7c90a8}
 *{box-sizing:border-box;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -70,7 +70,7 @@ th{color:var(--cyn);font-size:11px}
 .tag.up{color:var(--grn);border-color:var(--grn)}
 .tag.loc{color:var(--amb);border-color:var(--amb)}
 </style></head><body>
-<h1><span>CIPHER//OS v3.0.0</span><span class="badge" id="hdr">ONLINE</span></h1>
+<h1><span>CIPHER//OS v3.0.1</span><span class="badge" id="hdr">ONLINE</span></h1>
 <div id="toast" class="toast"></div>
 <div class="tabs">
   <div class="tab active" onclick="showTab('tele',this)">TELEMETRY</div>
@@ -260,7 +260,7 @@ function preset(p){
   if(p==='free'){$('llm_url').value='https://text.pollinations.ai/openai';$('llm_model').value='openai';$('llm_api_key').value='';}
   if(p==='ollama'){$('llm_url').value='http://192.168.0.100:11434/v1/chat/completions';$('llm_model').value='llama3.1';$('llm_api_key').value='';}
   if(p==='openrouter'){$('llm_url').value='https://openrouter.ai/api/v1/chat/completions';$('llm_model').value='mistralai/mistral-small-24b-instruct-2501';}
-  if(p==='groq'){$('llm_url').value='https://api.groq.com/openai/v1/chat/completions';$('llm_model').value='llama-3.3-70b-versatile';$('stt_url').value='https://api.groq.com/openai/v1/audio/transcriptions';$('stt_model').value='whisper-large-v3-turbo';}
+  if(p==='groq'){$('llm_url').value='https://api.groq.com/openai/v1/chat/completions';$('llm_model').value='openai/gpt-oss-20b';$('stt_url').value='https://api.groq.com/openai/v1/audio/transcriptions';$('stt_model').value='whisper-large-v3-turbo';}
   if(p==='openai'){$('llm_url').value='https://api.openai.com/v1/chat/completions';$('llm_model').value='gpt-4o-mini';$('stt_url').value='https://api.openai.com/v1/audio/transcriptions';$('stt_model').value='whisper-1';}
   saveCfg();
 }
@@ -719,7 +719,7 @@ esp_err_t WebPortal::start()
     reg("/api/ota",              HTTP_POST, handleOtaUpload);
     reg("/api/reboot",           HTTP_POST, handleReboot);
 
-    ESP_LOGI(TAG, "Cyberdeck Web Command Deck v3.0.0 running on port 80");
+    ESP_LOGI(TAG, "Cyberdeck Web Command Deck v3.0.1 running on port 80");
     return ESP_OK;
 }
 
