@@ -11,6 +11,7 @@ enum class AppId {
     AiGhost,
     WifiRecon,
     BleRadar,
+    ReconFeed,
     AudioLab,
     ImuLab,
     PwrSys,
@@ -55,6 +56,7 @@ AppScreen buildLauncherApp(lv_obj_t *parent);
 AppScreen buildAiGhostApp(lv_obj_t *parent);
 AppScreen buildWifiReconApp(lv_obj_t *parent);
 AppScreen buildBleRadarApp(lv_obj_t *parent);
+AppScreen buildReconFeedApp(lv_obj_t *parent);
 AppScreen buildAudioLabApp(lv_obj_t *parent);
 AppScreen buildImuLabApp(lv_obj_t *parent);
 AppScreen buildPwrSysApp(lv_obj_t *parent);

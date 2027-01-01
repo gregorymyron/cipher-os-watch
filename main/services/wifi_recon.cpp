@@ -25,6 +25,7 @@
 #include "hal/board_hal.hpp"
 #include "services/config_store.hpp"
 #include "services/data_sync.hpp"
+#include "services/recon_pipe.hpp"
 
 namespace cipher {
 
@@ -195,6 +196,21 @@ void promiscuousRxCb(void *buf, wifi_promiscuous_pkt_type_t type)
                         s_probe_ring_idx = (s_probe_ring_idx + 1) % 6;
                     }
                     portEXIT_CRITICAL(&s_probe_spin);
+
+                    if (len >= 16) {
+                        char cmac[18];
+                        std::snprintf(cmac, sizeof(cmac), "%02X:%02X:%02X:%02X:%02X:%02X",
+                                      payload[10], payload[11], payload[12],
+                                      payload[13], payload[14], payload[15]);
+                        std::string vendor = ReconPipe::lookupOuiVendor(&payload[10], false);
+                        char pjson[140];
+                        std::snprintf(pjson, sizeof(pjson), "{\"ssid\":\"%.32s\",\"vendor\":\"%s\"}",
+                                      ssid_tmp, vendor.c_str());
+                        std::string sum = std::string("Probe: ") + ssid_tmp;
+                        ReconPipe::instance().pushEvent(
+                            ReconEventType::WifiProbe, cmac, pjson, sum,
+                            pkt->rx_ctrl.rssi, 0.88f);
+                    }
                 }
             }
         } else if (subtype == 0x0C || subtype == 0x0A) {
@@ -514,6 +530,20 @@ void WifiRecon::scanWorkerLoop()
 
             if (total_aps > 0) {
                 DataSync::instance().recordWifiScan(total_aps, open_cnt, top_ssid, top_rssi);
+                auto snap = getScanResults();
+                for (size_t i = 0; i < snap.size() && i < 10; ++i) {
+                    const auto &a = snap[i];
+                    std::string vendor = ReconPipe::lookupOuiVendor(a.bssid, true);
+                    char pjson[160];
+                    std::snprintf(pjson, sizeof(pjson),
+                                  "{\"ssid\":\"%.32s\",\"ch\":%u,\"vendor\":\"%s\",\"enc\":\"%s\"}",
+                                  a.ssid.c_str(), a.channel, vendor.c_str(), a.authStr());
+                    char sum[64];
+                    std::snprintf(sum, sizeof(sum), "%.20s CH%u %s",
+                                  a.ssid.c_str(), a.channel, vendor.c_str());
+                    ReconPipe::instance().pushEvent(
+                        ReconEventType::WifiBeacon, a.bssidStr(), pjson, sum, a.rssi, 0.90f);
+                }
             }
         }
     }

@@ -32,7 +32,7 @@ httpd_handle_t s_server = nullptr;
 
 static const char INDEX_HTML[] = R"HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CIPHER//OS v3.0.1 Command Deck</title>
+<title>CIPHER//OS v3.1.0 Command Deck</title>
 <style>
 :root{--bg:#06090f;--card:#0e1520;--bdr:#1e2d40;--cyn:#00f0ff;--grn:#00ff88;--amb:#ffb000;--red:#ff2a55;--pur:#b86bff;--txt:#e6f1ff;--mut:#7c90a8}
 *{box-sizing:border-box;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -70,7 +70,7 @@ th{color:var(--cyn);font-size:11px}
 .tag.up{color:var(--grn);border-color:var(--grn)}
 .tag.loc{color:var(--amb);border-color:var(--amb)}
 </style></head><body>
-<h1><span>CIPHER//OS v3.0.1</span><span class="badge" id="hdr">ONLINE</span></h1>
+<h1><span>CIPHER//OS v3.1.0</span><span class="badge" id="hdr">ONLINE</span></h1>
 <div id="toast" class="toast"></div>
 <div class="tabs">
   <div class="tab active" onclick="showTab('tele',this)">TELEMETRY</div>
@@ -719,7 +719,7 @@ esp_err_t WebPortal::start()
     reg("/api/ota",              HTTP_POST, handleOtaUpload);
     reg("/api/reboot",           HTTP_POST, handleReboot);
 
-    ESP_LOGI(TAG, "Cyberdeck Web Command Deck v3.0.1 running on port 80");
+    ESP_LOGI(TAG, "Cyberdeck Web Command Deck v3.1.0 running on port 80");
     return ESP_OK;
 }
 

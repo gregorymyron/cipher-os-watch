@@ -167,6 +167,31 @@
       <label><input type="checkbox" id="deauth_ids_alert" style="width:auto"> Deauth Flood Haptic Alert</label>
       <button onclick="saveAll()">Save All Preferences Over Bluetooth</button>
     </div>
+
+    <div class="card" style="border-color:var(--cyn)">
+      <h2>5. RECON EVENT PIPE &amp; PHONE INTEL CONTRACT (LIVE)</h2>
+      <div style="font-size:12px;color:var(--mut);margin-bottom:8px">
+        Watch streams hashed JSON events over BLE (and TCP port <code>8787</code>). Push 1-line Intel back to the watch and tap the watch button to receive <code>EXEC</code>!
+      </div>
+      <div class="presets">
+        <button class="grn" onclick="sendCmd('RECON_TEST')">▶ Trigger 5 Test Events</button>
+        <button class="sec" onclick="sendCmd('RECON_MODE:observe')">Mode: OBSERVE</button>
+        <button class="sec" onclick="sendCmd('RECON_MODE:active')">Mode: ACTIVE</button>
+        <button class="warn" onclick="sendCmd('RECON_MODE:alert')">Mode: ALERT</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <div><label>1-Line Intel to Push to Watch</label><input id="intel_line" value="AirPods Pro 2 match nearby (-49 dBm)"></div>
+        <div><label>Watch Button Label</label><input id="intel_btn" value="LOG + ACK"></div>
+      </div>
+      <div class="row">
+        <div><label>Execute Command Payload</label><input id="intel_cmd" value="log_target_01"></div>
+        <div style="display:flex;align-items:flex-end"><button class="grn" style="width:100%" onclick="pushPhoneIntel()">⬆ Push Intel Card to Watch</button></div>
+      </div>
+      <label>Live Event &amp; EXEC Stream (Newest First)</label>
+      <div id="recon_log" class="ap-list" style="max-height:240px;font-size:11px">
+        <div style="color:var(--mut)">Waiting for EVT / EXEC frames from watch...</div>
+      </div>
+    </div>
   </div>
 
 <script>
@@ -304,7 +329,40 @@ function handleLine(line){
   } else if (line.startsWith('WEBHOOK:')) {
     const r = JSON.parse(line.slice(8));
     toast('Webhook Test: ' + r.status, !r.ok);
+  } else if (line.startsWith('EVT:')) {
+    appendReconLog('EVT', line.slice(4), 'var(--cyn)');
+  } else if (line.startsWith('EXEC:')) {
+    appendReconLog('EXEC FROM WATCH', line.slice(5), 'var(--grn)');
+    toast('WATCH EXECUTED: ' + line.slice(5));
+  } else if (line.startsWith('INTEL_ACK:')) {
+    toast('Intel card delivered to watch!');
+  } else if (line.startsWith('MODE_ACK:')) {
+    toast('Recon mode updated: ' + line.slice(9));
   }
+}
+
+function appendReconLog(tag, jsonText, col){
+  const box = $('recon_log');
+  if (!box) return;
+  if (box.firstElementChild && box.firstElementChild.textContent.includes('Waiting for')) box.innerHTML = '';
+  const row = document.createElement('div');
+  row.className = 'ap-row';
+  row.style.display = 'block';
+  row.style.borderColor = col;
+  row.innerHTML = `<b style="color:${col}">[${tag}]</b> <span style="word-break:break-all">${jsonText}</span>`;
+  box.prepend(row);
+  while (box.children.length > 30) box.removeChild(box.lastChild);
+}
+
+async function pushPhoneIntel(){
+  const payload = {
+    line: $('intel_line').value.trim() || 'Match detected nearby',
+    btn: $('intel_btn').value.trim() || 'EXECUTE',
+    cmd: $('intel_cmd').value.trim() || 'ack',
+    alert: true
+  };
+  await sendCmd('INTEL:' + JSON.stringify(payload));
+  toast('Pushing Intel card to watch...');
 }
 
 function pickSsid(ssid){

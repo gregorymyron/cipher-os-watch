@@ -16,7 +16,8 @@ struct AppTile {
 };
 
 constexpr AppTile TILES[] = {
-    {AppId::AiGhost,   "GHOST AI",  "Free AI Chat",     COL_PURPLE},
+    {AppId::AiGhost,   "GHOST AI",  "AI + Voice",       COL_PURPLE},
+    {AppId::ReconFeed, "RECON",     "Pipe + Intel",     COL_CYAN},
     {AppId::WifiRecon, "WI-FI",     "Join + Guard",     COL_GREEN},
     {AppId::BleRadar,  "RADAR",     "Phones + BT",      COL_AMBER},
     {AppId::ImuLab,    "STEPS",     "Steps + Level",    COL_GREEN},

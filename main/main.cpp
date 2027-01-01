@@ -15,6 +15,7 @@
 #include "services/ble_radar.hpp"
 #include "services/config_store.hpp"
 #include "services/data_sync.hpp"
+#include "services/recon_pipe.hpp"
 #include "services/usb_shell.hpp"
 #include "services/web_portal.hpp"
 #include "services/wifi_recon.hpp"
@@ -46,7 +47,7 @@ void showSplash(lv_display_t *disp)
     lv_obj_t *brand = cipher::ui::makeLabel(s_splash, "CIPHER//OS", &lv_font_montserrat_36, cipher::ui::COL_CYAN);
     lv_obj_align(brand, LV_ALIGN_CENTER, 0, -90);
 
-    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK  v3.0.1",
+    lv_obj_t *sub = cipher::ui::makeLabel(s_splash, "ESP32-S3 CYBERDECK  v3.1.0",
                                           &lv_font_montserrat_16, cipher::ui::COL_GREEN);
     lv_obj_align(sub, LV_ALIGN_CENTER, 0, -42);
 
@@ -107,7 +108,7 @@ extern "C" void app_main(void)
     const lvgl_port_cfg_t lvgl_cfg = {
         .task_priority = 4,
         .task_stack = 10 * 1024,
-        .task_affinity = -1,
+        .task_affinity = 1,
         .task_max_sleep_ms = 50,
         .task_stack_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT,
         .timer_period_ms = 5,
@@ -150,8 +151,9 @@ extern "C" void app_main(void)
     setSplashProgress("LAUNCHING WEB COMMAND DECK...", 80);
     cipher::WebPortal::instance().start();
 
-    setSplashProgress("STARTING INTEL + WEATHER SYNC...", 86);
+    setSplashProgress("STARTING INTEL + RECON PIPE...", 86);
     cipher::DataSync::instance().init();
+    cipher::ReconPipe::instance().init();
 
     setSplashProgress("INIT GHOST//AI + USB SHELL...", 94);
     cipher::AiAgent::instance().init();

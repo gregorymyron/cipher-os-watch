@@ -64,6 +64,7 @@ const char *appTitle(AppId id)
         case AppId::AiGhost:   return "GHOST AI";
         case AppId::WifiRecon: return "WI-FI";
         case AppId::BleRadar:  return "RADAR";
+        case AppId::ReconFeed: return "RECON";
         case AppId::AudioLab:  return "AUDIO";
         case AppId::ImuLab:    return "STEPS";
         case AppId::PwrSys:    return "SYSTEM";
@@ -87,7 +88,7 @@ HelpGuide helpForApp(AppId id)
             return {"WATCHFACE GUIDE",
                     "- Tap [FACE >] to switch between 5 watchfaces.\n"
                     "- Tap the Steps card to open Steps & Level.\n"
-                    "- Swipe LEFT or tap [APPS] for all 10 tools.\n"
+                    "- Swipe LEFT or tap [APPS] for all 11 tools.\n"
                     "- Side BOOT tap = Home/Apps. Hold = GHOST AI.\n"
                     "- Side PWR double-tap = White/Red Flashlight."};
         case AppId::Launcher:
@@ -116,6 +117,12 @@ HelpGuide helpForApp(AppId id)
                     "- Tap ANY device to LOCK ON with live distance + Vibe Finder!\n"
                     "- REMOTE tab: Pair 'CIPHER-WATCH' in phone BT to snap photos, play/pause & run macros.\n"
                     "- MOUSE tab: Drag screen to move your PC/phone cursor."};
+        case AppId::ReconFeed:
+            return {"RECON PIPE GUIDE",
+                    "- Streams hashed JSON events (Wi-Fi beacons/probes, Apple AirPods/AirDrop/FindMy) to your phone over BLE or TCP port 8787.\n"
+                    "- Tap [TEST 5] to push 5 sample events and prove the watch <-> phone pipe end to end.\n"
+                    "- Modes: OBSERVE (quiet), ACTIVE (live scan), ALERT (haptic buzz).\n"
+                    "- When your phone pushes 1-line Intel, tap the orange button to send EXEC back!"};
         case AppId::ImuLab:
             return {"STEPS & LEVEL GUIDE",
                     "- STEPS tab: Counts daily walking steps automatically and saves them across reboots (resets at midnight).\n"
@@ -559,6 +566,7 @@ void UiManager::openAppImmediate(AppId app)
         case AppId::AiGhost:   s_active = buildAiGhostApp(s_body); break;
         case AppId::WifiRecon: s_active = buildWifiReconApp(s_body); break;
         case AppId::BleRadar:  s_active = buildBleRadarApp(s_body); break;
+        case AppId::ReconFeed: s_active = buildReconFeedApp(s_body); break;
         case AppId::AudioLab:  s_active = buildAudioLabApp(s_body); break;
         case AppId::ImuLab:    s_active = buildImuLabApp(s_body); break;
         case AppId::PwrSys:    s_active = buildPwrSysApp(s_body); break;

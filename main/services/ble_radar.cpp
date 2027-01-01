@@ -30,6 +30,7 @@
 #include "hal/board_hal.hpp"
 #include "services/config_store.hpp"
 #include "services/data_sync.hpp"
+#include "services/recon_pipe.hpp"
 #include "services/wifi_recon.hpp"
 
 namespace cipher {
@@ -63,6 +64,7 @@ uint8_t s_hid_mouse_report[4] = {};
 
 // BLE Config Console RX accumulator & async command/macro worker
 SemaphoreHandle_t s_cfg_mux = nullptr;
+SemaphoreHandle_t s_tx_mux = nullptr;
 std::string s_ble_rx_buf;
 QueueHandle_t s_ble_cmd_q = nullptr;
 TaskHandle_t s_ble_cfg_task = nullptr;
@@ -73,6 +75,8 @@ void sendBleConfigLine(const std::string &line)
 {
     uint16_t ch = s_conn_handle.load();
     if (ch == BLE_HS_CONN_HANDLE_NONE || s_cfg_tx_handle == 0) return;
+
+    if (s_tx_mux && xSemaphoreTake(s_tx_mux, pdMS_TO_TICKS(500)) != pdTRUE) return;
 
     uint16_t mtu = ble_att_mtu(ch);
     size_t chunk_sz = (mtu > 23) ? std::min<size_t>(mtu - 3, 180) : 20;
@@ -85,8 +89,10 @@ void sendBleConfigLine(const std::string &line)
         size_t n = std::min<size_t>(chunk_sz, payload.size() - pos);
         notifyReport(s_cfg_tx_handle, reinterpret_cast<const uint8_t *>(payload.data() + pos), n);
         pos += n;
-        vTaskDelay(pdMS_TO_TICKS(16));
+        vTaskDelay(pdMS_TO_TICKS(14));
     }
+
+    if (s_tx_mux) xSemaphoreGive(s_tx_mux);
 }
 
 void bleCfgWorkerTask(void *)
@@ -198,6 +204,20 @@ void bleCfgWorkerTask(void *)
                     std::string mpay  = cmd.substr(sep + 1);
                     BleRadar::instance().runMacro(mtype, mpay);
                 }
+            } else if (cmd.rfind("INTEL:", 0) == 0) {
+                bool ok = ReconPipe::instance().handlePhoneIntelJson(cmd.substr(6));
+                sendBleConfigLine(ok ? "INTEL_ACK:{\"ok\":true}" : "INTEL_ACK:{\"ok\":false}");
+            } else if (cmd.rfind("RECON_MODE:", 0) == 0) {
+                std::string m = cmd.substr(11);
+                for (char &c : m) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (m == "active") ReconPipe::instance().setMode(ReconMode::Active);
+                else if (m == "alert") ReconPipe::instance().setMode(ReconMode::Alert);
+                else ReconPipe::instance().setMode(ReconMode::Observe);
+                sendBleConfigLine(std::string("MODE_ACK:{\"mode\":\"") +
+                                  ReconPipe::modeStr(ReconPipe::instance().getMode()) + "\"}");
+            } else if (cmd == "RECON_TEST") {
+                ReconPipe::instance().emitDemoBurst();
+                sendBleConfigLine("OK:RECON_TEST_QUEUED");
             } else if (cmd == "REBOOT") {
                 sendBleConfigLine("OK:REBOOTING");
                 vTaskDelay(pdMS_TO_TICKS(350));
@@ -480,20 +500,47 @@ void fingerprintDevice(BleDeviceInfo &dev, const struct ble_hs_adv_fields &field
         uint16_t cid = static_cast<uint16_t>(fields.mfg_data[0]) | (static_cast<uint16_t>(fields.mfg_data[1]) << 8);
         dev.company_id = cid;
         switch (cid) {
-            case 0x004C: // Apple Continuity Protocol
+            case 0x004C: // Apple Continuity Protocol (AirPods, Call State, AirDrop, Find My)
                 if (fields.mfg_data_len >= 3) {
                     uint8_t t = fields.mfg_data[2];
                     if (t == 0x12) {
                         dev.fingerprint = "AirTag/FindMy";
                         dev.is_tracker = true;
+                        dev.detail = "FindMy";
                     } else if (t == 0x07) {
-                        dev.fingerprint = "AirPods/Beats";
+                        const char *model = "AirPods/Beats";
+                        if (fields.mfg_data_len >= 7) {
+                            uint16_t mid = (static_cast<uint16_t>(fields.mfg_data[5]) << 8) | fields.mfg_data[6];
+                            switch (mid) {
+                                case 0x0220: model = "AirPods 1"; break;
+                                case 0x0F20: model = "AirPods 2"; break;
+                                case 0x1320: model = "AirPods 3"; break;
+                                case 0x1920: model = "AirPods 4"; break;
+                                case 0x0E20: model = "AirPods Pro"; break;
+                                case 0x1420: model = "AirPods Pro 2"; break;
+                                case 0x2420: model = "AirPods Pro 2C"; break;
+                                case 0x0A20: model = "AirPods Max"; break;
+                                case 0x0520: model = "BeatsX"; break;
+                                case 0x0620: model = "Beats Solo3"; break;
+                                case 0x0B20: model = "Powerbeats Pro"; break;
+                                case 0x1020: model = "Beats Flex"; break;
+                                case 0x1120: model = "Beats Studio"; break;
+                                case 0x1620: model = "Beats Buds+"; break;
+                                case 0x1720: model = "Beats Pro"; break;
+                                default: break;
+                            }
+                        }
+                        dev.fingerprint = model;
+                        dev.detail = "Audio";
                     } else if (t == 0x10) {
                         dev.fingerprint = "iPhone/iPad";
                         dev.is_phone = true;
-                        if (fields.mfg_data_len >= 5) {
+                        if (fields.mfg_data_len >= 6) {
                             uint8_t act = fields.mfg_data[4] & 0x0F;
-                            dev.detail = (act != 0) ? "Screen ON" : "Idle";
+                            if (act == 0x0A) dev.detail = "On Call";
+                            else if (act == 0x0B || act == 0x07 || act == 0x01) dev.detail = "Screen ON";
+                            else if (act != 0) dev.detail = "Active";
+                            else dev.detail = "Idle";
                         }
                     } else if (t == 0x05) {
                         dev.fingerprint = "iPhone AirDrop";
@@ -505,6 +552,7 @@ void fingerprintDevice(BleDeviceInfo &dev, const struct ble_hs_adv_fields &field
                         dev.detail = "Handoff";
                     } else if (t == 0x09) {
                         dev.fingerprint = "Apple AirPlay";
+                        dev.detail = "AirPlay";
                     } else {
                         dev.fingerprint = "Apple Device";
                         dev.is_phone = true;
@@ -652,6 +700,38 @@ int gapEventCb(struct ble_gap_event *event, void *)
             if (newly_found_alert) {
                 BoardHal::instance().haptic(HapticPattern::DoubleClick);
                 DataSync::instance().recordBleAlert(alert_kind, alert_name, alert_mac, alert_rssi);
+            }
+
+            // Stream decoded Apple Continuity & Find My events into ReconPipe (rate-limited inside ReconPipe)
+            if (fields.mfg_data_len >= 3 && fields.mfg_data) {
+                uint16_t cid = static_cast<uint16_t>(fields.mfg_data[0]) | (static_cast<uint16_t>(fields.mfg_data[1]) << 8);
+                if (cid == 0x004C) {
+                    uint8_t sub = fields.mfg_data[2];
+                    char mac_s[18];
+                    std::snprintf(mac_s, sizeof(mac_s), "%02X:%02X:%02X:%02X:%02X:%02X",
+                                  event->disc.addr.val[5], event->disc.addr.val[4], event->disc.addr.val[3],
+                                  event->disc.addr.val[2], event->disc.addr.val[1], event->disc.addr.val[0]);
+                    BleDeviceInfo tmp;
+                    fingerprintDevice(tmp, fields);
+                    if (sub == 0x12) {
+                        ReconPipe::instance().pushEvent(
+                            ReconEventType::BleFindMy, mac_s,
+                            "{\"tag\":\"AirTag/FindMy\"}",
+                            "Find My Beacon", event->disc.rssi, 0.92f);
+                    } else if (sub == 0x07 || sub == 0x05 || sub == 0x10) {
+                        char pbuf[160];
+                        std::snprintf(pbuf, sizeof(pbuf),
+                                      "{\"model\":\"%s\",\"state\":\"%s\",\"airdrop\":%s,\"call\":%s}",
+                                      tmp.fingerprint.c_str(),
+                                      tmp.detail.empty() ? "idle" : tmp.detail.c_str(),
+                                      (sub == 0x05) ? "true" : "false",
+                                      (tmp.detail == "On Call") ? "true" : "false");
+                        std::string sum = tmp.fingerprint + (tmp.detail.empty() ? "" : (" · " + tmp.detail));
+                        ReconPipe::instance().pushEvent(
+                            ReconEventType::BleApple, mac_s, pbuf, sum, event->disc.rssi,
+                            (sub == 0x07 || sub == 0x05) ? 0.94f : 0.85f);
+                    }
+                }
             }
             return 0;
         }
@@ -844,6 +924,7 @@ esp_err_t BleRadar::init()
     if (!s_mux) s_mux = xSemaphoreCreateMutex();
     if (!s_hid_mux) s_hid_mux = xSemaphoreCreateMutex();
     if (!s_cfg_mux) s_cfg_mux = xSemaphoreCreateMutex();
+    if (!s_tx_mux) s_tx_mux = xSemaphoreCreateMutex();
     if (!s_ble_cmd_q) s_ble_cmd_q = xQueueCreate(8, sizeof(std::string *));
     if (s_inited.exchange(true)) return ESP_OK;
 
@@ -1130,6 +1211,16 @@ std::string BleRadar::getTelemetrySummary() const
                   devs.size(), getPhoneCount(), getTrackerCount(), getSurveillanceCount(),
                   isHidConnected() ? "PAIRED" : "IDLE");
     return buf;
+}
+
+bool BleRadar::isConfigSubscribed() const
+{
+    return (s_conn_handle.load() != BLE_HS_CONN_HANDLE_NONE && s_cfg_tx_handle != 0);
+}
+
+void BleRadar::sendConfigLine(const std::string &line)
+{
+    sendBleConfigLine(line);
 }
 
 } // namespace cipher

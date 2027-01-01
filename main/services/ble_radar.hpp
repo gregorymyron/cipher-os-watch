@@ -57,6 +57,10 @@ public:
     // Compact summary for AI telemetry
     std::string getTelemetrySummary() const;
 
+    // ReconPipe outbound BLE UART notification bridge
+    bool isConfigSubscribed() const;
+    void sendConfigLine(const std::string &line);
+
 private:
     BleRadar() = default;
 };
