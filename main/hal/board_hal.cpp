@@ -27,7 +27,10 @@
 #include "pcf85063a.h"
 #include "qmi8658.h"
 
+#include "services/ble_radar.hpp"
 #include "services/config_store.hpp"
+#include "services/recon_pipe.hpp"
+#include "esp_wifi.h"
 
 #define XPOWERS_CHIP_AXP2101
 #include "XPowersLib.h"
@@ -77,6 +80,8 @@ std::atomic<bool> s_screen_asleep{false};
 std::atomic<int> s_sleep_timeout_sec{60};
 std::atomic<bool> s_wrist_wake{true};
 std::atomic<bool> s_double_shake_en{false};
+std::atomic<bool> s_recon_gestures{false};
+std::atomic<bool> s_low_power_recon{true};
 std::atomic<int64_t> s_last_activity_us{0};
 std::atomic<int64_t> s_haptic_quiet_until_us{0};
 std::atomic<bool> s_rtc_sync_req{false};
@@ -431,6 +436,27 @@ void BoardHal::setWristWakeEnabled(bool enabled)
 void BoardHal::setDoubleShakeEnabled(bool enabled)
 {
     s_double_shake_en.store(enabled);
+}
+
+void BoardHal::setReconGesturesEnabled(bool enabled)
+{
+    s_recon_gestures.store(enabled);
+}
+
+bool BoardHal::isReconGesturesEnabled() const
+{
+    return s_recon_gestures.load();
+}
+
+void BoardHal::setLowPowerRecon(bool enabled)
+{
+    s_low_power_recon.store(enabled);
+    esp_wifi_set_ps(enabled ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+}
+
+bool BoardHal::isLowPowerRecon() const
+{
+    return s_low_power_recon.load();
 }
 
 void BoardHal::powerOffDevice()
@@ -834,6 +860,65 @@ void BoardHal::pollImu(int64_t now_us)
         }
         last_shake_us = now_us;
     }
+
+    // Recon 3-Gesture Classifier (Fist=Observe, Circle=Active, Double-Shake=Alert)
+    static int64_t s_gest_cool_us = 0;
+    static int s_circle_frames = 0;
+    static float s_prev_az = 1.0f;
+    static int64_t s_rshake_us = 0;
+    static int s_rshake_cnt = 0;
+    if (!haptic_quiet && s_recon_gestures.load() && now_us > s_gest_cool_us) {
+        float gyro_mag = std::sqrt(raw.gyroX * raw.gyroX + raw.gyroY * raw.gyroY + raw.gyroZ * raw.gyroZ);
+        float daz = az_g - s_prev_az;
+
+        // 1) Double-Shake -> ALERT push
+        if (mag > 2.7f && (now_us - s_rshake_us) > 160000LL) {
+            if ((now_us - s_rshake_us) < 650000LL) {
+                s_rshake_cnt++;
+                if (s_rshake_cnt >= 2) {
+                    s_rshake_cnt = 0;
+                    s_gest_cool_us = now_us + 1800000LL;
+                    ReconPipe::instance().setMode(ReconMode::Alert);
+                    ReconPipe::instance().pushEvent(
+                        ReconEventType::Gesture, "IMU_DOUBLE_SHAKE",
+                        "{\"gesture\":\"double_shake\",\"mode\":\"alert\"}",
+                        "Gesture: Double-Shake -> ALERT", 0, 0.93f);
+                    haptic(HapticPattern::Alert);
+                    if (!BleRadar::instance().isScanning()) BleRadar::instance().startScan();
+                }
+            } else {
+                s_rshake_cnt = 1;
+            }
+            s_rshake_us = now_us;
+        } else if (gyro_mag > 250.0f) {
+            // 2) Circle / Wrist-Roll -> ACTIVE recon mode
+            s_circle_frames++;
+            if (s_circle_frames >= 7) {
+                s_circle_frames = 0;
+                s_gest_cool_us = now_us + 1800000LL;
+                ReconPipe::instance().setMode(ReconMode::Active);
+                ReconPipe::instance().pushEvent(
+                    ReconEventType::Gesture, "IMU_CIRCLE",
+                    "{\"gesture\":\"circle\",\"mode\":\"active\"}",
+                    "Gesture: Circle -> ACTIVE", 0, 0.89f);
+                haptic(HapticPattern::DoubleClick);
+                if (!BleRadar::instance().isScanning()) BleRadar::instance().startScan();
+            }
+        } else {
+            s_circle_frames = 0;
+            // 3) Fist / Sharp Down-Snap -> OBSERVE quiet mode
+            if (daz < -1.35f && gyro_mag < 160.0f && mag > 1.75f) {
+                s_gest_cool_us = now_us + 1800000LL;
+                ReconPipe::instance().setMode(ReconMode::Observe);
+                ReconPipe::instance().pushEvent(
+                    ReconEventType::Gesture, "IMU_FIST",
+                    "{\"gesture\":\"fist\",\"mode\":\"observe\"}",
+                    "Gesture: Fist -> OBSERVE", 0, 0.87f);
+                haptic(HapticPattern::Click);
+            }
+        }
+    }
+    s_prev_az = az_g;
 
     // Wrist-raise wake: watch transitions from tilted away to facing user (~flat)
     bool facing_user = (std::fabs(pitch) < 35.0f && std::fabs(roll) < 35.0f && az_g > 0.65f);

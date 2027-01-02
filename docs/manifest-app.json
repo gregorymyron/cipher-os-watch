@@ -1,0 +1,16 @@
+{
+  "name": "CIPHER//OS Recon Companion",
+  "short_name": "CIPHER Deck",
+  "description": "Bluetooth companion & local device-profile database for Waveshare ESP32-S3 Recon Watch",
+  "start_url": "./deck.html",
+  "display": "standalone",
+  "background_color": "#05080f",
+  "theme_color": "#00f0ff",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' fill='%2305080f'/%3E%3Crect x='14' y='14' width='164' height='164' rx='28' fill='none' stroke='%2300f0ff' stroke-width='8'/%3E%3Ctext x='96' y='118' text-anchor='middle' font-family='monospace' font-weight='bold' font-size='72' fill='%2300ff88'%3EC//%3C/text%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}

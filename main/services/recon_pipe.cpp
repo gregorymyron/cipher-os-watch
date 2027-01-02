@@ -313,7 +313,20 @@ void reconPipeWorkerLoop(void *)
         xSemaphoreGive(s_mux);
 
         if (!processed) {
-            vTaskDelay(pdMS_TO_TICKS(35));
+            // Low-power duty-cycle scan scheduler when screen is asleep in Observe/Active mode
+            static int64_t s_last_duty_scan_us = 0;
+            if (BoardHal::instance().isLowPowerRecon() && BoardHal::instance().isScreenAsleep()) {
+                int64_t now_us = esp_timer_get_time();
+                if ((now_us - s_last_duty_scan_us) >= 30000000LL) {
+                    s_last_duty_scan_us = now_us;
+                    if (!BleRadar::instance().isScanning()) {
+                        BleRadar::instance().startScan();
+                    }
+                }
+                vTaskDelay(pdMS_TO_TICKS(120));
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(35));
+            }
         }
     }
 }
@@ -503,6 +516,9 @@ bool ReconPipe::handlePhoneIntelJson(const std::string &json_str)
     xSemaphoreGive(s_mux);
 
     if (alert || getMode() == ReconMode::Alert) {
+        if (BoardHal::instance().isScreenAsleep()) {
+            BoardHal::instance().setScreenSleep(false);
+        }
         BoardHal::instance().haptic(HapticPattern::Alert);
     } else {
         BoardHal::instance().haptic(HapticPattern::DoubleClick);

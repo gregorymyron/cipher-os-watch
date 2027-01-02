@@ -93,6 +93,10 @@ public:
     void setSleepTimeoutSec(int sec);
     void setWristWakeEnabled(bool enabled);
     void setDoubleShakeEnabled(bool enabled);
+    void setReconGesturesEnabled(bool enabled);
+    bool isReconGesturesEnabled() const;
+    void setLowPowerRecon(bool enabled);
+    bool isLowPowerRecon() const;
     void powerOffDevice();
 
     // RTC (PCF85063A)

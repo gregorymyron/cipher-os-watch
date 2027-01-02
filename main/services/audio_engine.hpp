@@ -33,6 +33,10 @@ public:
     void stopSpectrum();
     SpectrumSnapshot getSpectrum() const;
 
+    // Wake-Keyword Spotter on ES7210 I2S (zero continuous recording to disk!)
+    esp_err_t setKeywordSpotterEnabled(bool enable);
+    bool isKeywordSpotterEnabled() const;
+
     // Voice Memo WAV Recorder to SD card
     esp_err_t startRecordingToFile(const std::string &path);
     esp_err_t stopRecordingToFile();

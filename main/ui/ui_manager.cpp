@@ -12,6 +12,7 @@
 #include "hal/board_hal.hpp"
 #include "services/ble_radar.hpp"
 #include "services/config_store.hpp"
+#include "services/recon_pipe.hpp"
 #include "services/wifi_recon.hpp"
 
 namespace cipher::ui {
@@ -34,6 +35,12 @@ lv_obj_t *s_flash_overlay = nullptr;
 lv_obj_t *s_help_overlay = nullptr;
 lv_obj_t *s_help_title = nullptr;
 lv_obj_t *s_help_body = nullptr;
+lv_obj_t *s_global_intel = nullptr;
+lv_obj_t *s_global_intel_lbl = nullptr;
+lv_obj_t *s_global_intel_btn = nullptr;
+lv_obj_t *s_global_intel_btn_lbl = nullptr;
+int64_t s_global_intel_ts = -1;
+bool s_global_intel_exec = false;
 int s_flash_mode = 0; // 0=off, 1=white, 2=red
 
 bool s_initialized = false;
@@ -290,12 +297,53 @@ void dispatchButtonEvent(ButtonEvent ev)
     }
 }
 
+void onGlobalIntelExec(lv_event_t *)
+{
+    if (ReconPipe::instance().triggerPhoneExecute()) {
+        UiManager::instance().showToast("Sent EXEC to phone!", COL_GREEN);
+    }
+}
+
+void onGlobalIntelDismiss(lv_event_t *)
+{
+    BoardHal::instance().haptic(HapticPattern::Click);
+    ReconPipe::instance().dismissPhoneIntel();
+    if (s_global_intel) lv_obj_add_flag(s_global_intel, LV_OBJ_FLAG_HIDDEN);
+}
+
 void buttonPollTimerCb(lv_timer_t *)
 {
-    if (!s_btn_ev_q) return;
-    ButtonEvent ev;
-    while (xQueueReceive(s_btn_ev_q, &ev, 0) == pdTRUE) {
-        dispatchButtonEvent(ev);
+    if (s_btn_ev_q) {
+        ButtonEvent ev;
+        while (xQueueReceive(s_btn_ev_q, &ev, 0) == pdTRUE) {
+            dispatchButtonEvent(ev);
+        }
+    }
+
+    // Sync global 1-line Phone Intel banner (shown on Watchface / any app except ReconFeed)
+    static int s_tick = 0;
+    if ((++s_tick % 10) == 0 && s_global_intel) {
+        auto intel = ReconPipe::instance().getPhoneIntel();
+        bool show = intel.active && (s_current_app != AppId::ReconFeed);
+        if (show) {
+            if (lv_obj_has_flag(s_global_intel, LV_OBJ_FLAG_HIDDEN) ||
+                intel.received_ms != s_global_intel_ts ||
+                intel.executed != s_global_intel_exec) {
+                s_global_intel_ts = intel.received_ms;
+                s_global_intel_exec = intel.executed;
+                lv_label_set_text(s_global_intel_lbl, intel.line.c_str());
+                lv_label_set_text(s_global_intel_btn_lbl,
+                                  intel.executed ? "SENT OK" : intel.btn_label.c_str());
+                lv_obj_set_style_border_color(
+                    s_global_intel_btn,
+                    lv_color_hex(intel.executed ? COL_GREEN : COL_AMBER),
+                    LV_PART_MAIN);
+                lv_obj_remove_flag(s_global_intel, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_move_foreground(s_global_intel);
+            }
+        } else if (!lv_obj_has_flag(s_global_intel, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(s_global_intel, LV_OBJ_FLAG_HIDDEN);
+        }
     }
 }
 
@@ -486,6 +534,33 @@ void UiManager::buildShell()
     lv_obj_add_event_cb(s_flash_overlay, onFlashOverlayClick, LV_EVENT_CLICKED, nullptr);
     lv_obj_t *fl = makeLabel(s_flash_overlay, "TAP: WHITE -> RED -> OFF", fontBody(), 0x222222);
     lv_obj_align(fl, LV_ALIGN_BOTTOM_MID, 0, -56);
+
+    // Global 1-Line Phone Intel Alert Overlay (works even over clean Watchface in OBSERVE mode!)
+    s_global_intel = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_global_intel, CONTENT_W, 98);
+    lv_obj_align(s_global_intel, LV_ALIGN_BOTTOM_MID, 0, -SAFE_BOT);
+    lv_obj_set_style_bg_color(s_global_intel, lv_color_hex(0x1E1506), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_global_intel, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_global_intel, lv_color_hex(COL_AMBER), LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_global_intel, 2, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_global_intel, 14, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_global_intel, 10, LV_PART_MAIN);
+    lv_obj_clear_flag(s_global_intel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_global_intel, LV_OBJ_FLAG_HIDDEN);
+
+    s_global_intel_lbl = makeLabel(s_global_intel, "", fontCaption(), COL_TEXT);
+    lv_obj_set_width(s_global_intel_lbl, CONTENT_W - 24);
+    lv_label_set_long_mode(s_global_intel_lbl, LV_LABEL_LONG_DOT);
+    lv_obj_align(s_global_intel_lbl, LV_ALIGN_TOP_LEFT, 0, 0);
+
+    s_global_intel_btn = makeButton(s_global_intel, "EXECUTE", CONTENT_W - 102, 44, COL_AMBER, 0x332208, fontCaption());
+    lv_obj_align(s_global_intel_btn, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_add_event_cb(s_global_intel_btn, onGlobalIntelExec, LV_EVENT_CLICKED, nullptr);
+    s_global_intel_btn_lbl = lv_obj_get_child(s_global_intel_btn, 0);
+
+    lv_obj_t *gx = makeButton(s_global_intel, "X", 64, 44, COL_RED, 0x2A0E18, fontCaption());
+    lv_obj_align(gx, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_add_event_cb(gx, onGlobalIntelDismiss, LV_EVENT_CLICKED, nullptr);
 }
 
 void UiManager::clearActiveApp()

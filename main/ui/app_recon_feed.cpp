@@ -5,6 +5,7 @@
 #include <string>
 
 #include "hal/board_hal.hpp"
+#include "services/audio_engine.hpp"
 #include "services/ble_radar.hpp"
 #include "services/recon_pipe.hpp"
 #include "services/wifi_recon.hpp"
@@ -17,6 +18,10 @@ lv_obj_t *s_btn_obs = nullptr;
 lv_obj_t *s_btn_act = nullptr;
 lv_obj_t *s_btn_alrt = nullptr;
 lv_obj_t *s_pipe_lbl = nullptr;
+
+lv_obj_t *s_btn_gest = nullptr;
+lv_obj_t *s_btn_mic = nullptr;
+lv_obj_t *s_btn_lpwr = nullptr;
 
 lv_obj_t *s_intel_card = nullptr;
 lv_obj_t *s_intel_lbl = nullptr;
@@ -67,6 +72,13 @@ void updateModeButtons(ReconMode m)
     if (s_btn_alrt) setTabActive(s_btn_alrt, m == ReconMode::Alert,   COL_RED);
 }
 
+void updateFeatureToggles()
+{
+    if (s_btn_gest) setTabActive(s_btn_gest, BoardHal::instance().isReconGesturesEnabled(), COL_AMBER);
+    if (s_btn_mic)  setTabActive(s_btn_mic,  AudioEngine::instance().isKeywordSpotterEnabled(), COL_PURPLE);
+    if (s_btn_lpwr) setTabActive(s_btn_lpwr, BoardHal::instance().isLowPowerRecon(), COL_GREEN);
+}
+
 void onModeClick(lv_event_t *e)
 {
     if (UiManager::instance().isNavGuarded()) return;
@@ -80,11 +92,47 @@ void onModeClick(lv_event_t *e)
             BleRadar::instance().startScan();
         }
         UiManager::instance().showToast(
-            m == ReconMode::Alert ? "ALERT mode: buzz + intel" : "ACTIVE mode: scanning",
+            m == ReconMode::Alert ? "ALERT: buzz + intel" : "ACTIVE: live scanning",
             m == ReconMode::Alert ? COL_RED : COL_GREEN);
     } else {
-        UiManager::instance().showToast("OBSERVE mode: quiet", COL_CYAN);
+        UiManager::instance().showToast("OBSERVE: quiet mode", COL_CYAN);
     }
+}
+
+void onGestToggle(lv_event_t *)
+{
+    if (UiManager::instance().isNavGuarded()) return;
+    BoardHal::instance().haptic(HapticPattern::Click);
+    bool next = !BoardHal::instance().isReconGesturesEnabled();
+    BoardHal::instance().setReconGesturesEnabled(next);
+    updateFeatureToggles();
+    UiManager::instance().showToast(
+        next ? "Gestures ON: Fist/Circle/Shake" : "Recon gestures OFF",
+        next ? COL_AMBER : COL_MUTED);
+}
+
+void onMicWakeToggle(lv_event_t *)
+{
+    if (UiManager::instance().isNavGuarded()) return;
+    BoardHal::instance().haptic(HapticPattern::Click);
+    bool next = !AudioEngine::instance().isKeywordSpotterEnabled();
+    AudioEngine::instance().setKeywordSpotterEnabled(next);
+    updateFeatureToggles();
+    UiManager::instance().showToast(
+        next ? "Mic Wake ON (zero rec)" : "Mic Wake OFF",
+        next ? COL_PURPLE : COL_MUTED);
+}
+
+void onLowPwrToggle(lv_event_t *)
+{
+    if (UiManager::instance().isNavGuarded()) return;
+    BoardHal::instance().haptic(HapticPattern::Click);
+    bool next = !BoardHal::instance().isLowPowerRecon();
+    BoardHal::instance().setLowPowerRecon(next);
+    updateFeatureToggles();
+    UiManager::instance().showToast(
+        next ? "Low-Power Duty Cycle ON" : "Full-Power Continuous",
+        next ? COL_GREEN : COL_MUTED);
 }
 
 void onTest5Click(lv_event_t *)
@@ -129,9 +177,10 @@ void rebuildFeedList()
         lv_obj_t *empty = makeLabel(
             s_feed_box,
             "PIPE READY (BLE + TCP :8787)\n\n"
-            "- Tap [TEST 5] to prove the queue & phone pipe right now.\n"
-            "- Tap [ACTIVE] to stream live Apple Continuity & Wi-Fi events.\n"
-            "- Push 1-line Intel back from the BT Companion Deck!",
+            "- [TEST 5] proves the full watch <-> phone pipe.\n"
+            "- [GEST] Fist=Observe, Circle=Active, Shake=Alert.\n"
+            "- [MIC] Wake-word trigger (zero recording).\n"
+            "- [LPWR] Modem-sleep + 30s duty scan.",
             fontCaption(), COL_MUTED);
         lv_obj_set_width(empty, CONTENT_W - 20);
         lv_label_set_long_mode(empty, LV_LABEL_LONG_WRAP);
@@ -177,6 +226,7 @@ void refreshReconUi(lv_timer_t *)
 
     auto st = ReconPipe::instance().getStats();
     updateModeButtons(st.mode);
+    updateFeatureToggles();
 
     char pbuf[64];
     std::snprintf(pbuf, sizeof(pbuf), "%s · TCP:%d · %lu",
@@ -206,12 +256,12 @@ void refreshReconUi(lv_timer_t *)
                 lv_label_set_text(s_exec_lbl, intel.btn_label.c_str());
                 lv_obj_set_style_border_color(s_exec_btn, lv_color_hex(COL_AMBER), LV_PART_MAIN);
             }
-            lv_obj_set_pos(s_feed_box, 0, 218);
-            lv_obj_set_size(s_feed_box, CONTENT_W, BODY_H - 226);
+            lv_obj_set_pos(s_feed_box, 0, 266);
+            lv_obj_set_size(s_feed_box, CONTENT_W, BODY_H - 274);
         } else if (s_intel_card) {
             lv_obj_add_flag(s_intel_card, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_pos(s_feed_box, 0, 110);
-            lv_obj_set_size(s_feed_box, CONTENT_W, BODY_H - 118);
+            lv_obj_set_pos(s_feed_box, 0, 160);
+            lv_obj_set_size(s_feed_box, CONTENT_W, BODY_H - 168);
         }
     }
 
@@ -224,6 +274,7 @@ void refreshReconUi(lv_timer_t *)
 void onReconExit()
 {
     s_btn_obs = s_btn_act = s_btn_alrt = nullptr;
+    s_btn_gest = s_btn_mic = s_btn_lpwr = nullptr;
     s_pipe_lbl = nullptr;
     s_intel_card = s_intel_lbl = s_exec_btn = s_exec_lbl = nullptr;
     s_feed_box = nullptr;
@@ -249,40 +300,53 @@ AppScreen buildReconFeedApp(lv_obj_t *parent)
 
     // Row 1: 3-Mode Bar (OBSERVE | ACTIVE | ALERT)
     constexpr int MW = 122;
-    s_btn_obs = makeButton(root, "OBSERVE", MW, 46, COL_CYAN, 0x0B1E28, fontCaption());
+    s_btn_obs = makeButton(root, "OBSERVE", MW, 44, COL_CYAN, 0x0B1E28, fontCaption());
     lv_obj_set_pos(s_btn_obs, 0, 0);
     lv_obj_add_event_cb(s_btn_obs, onModeClick, LV_EVENT_CLICKED,
                         reinterpret_cast<void *>(static_cast<intptr_t>(ReconMode::Observe)));
 
-    s_btn_act = makeButton(root, "ACTIVE", MW, 46, COL_GREEN, 0x0A2218, fontCaption());
+    s_btn_act = makeButton(root, "ACTIVE", MW, 44, COL_GREEN, 0x0A2218, fontCaption());
     lv_obj_set_pos(s_btn_act, MW + 8, 0);
     lv_obj_add_event_cb(s_btn_act, onModeClick, LV_EVENT_CLICKED,
                         reinterpret_cast<void *>(static_cast<intptr_t>(ReconMode::Active)));
 
-    s_btn_alrt = makeButton(root, "ALERT", MW, 46, COL_RED, 0x2A0E18, fontCaption());
+    s_btn_alrt = makeButton(root, "ALERT", MW, 44, COL_RED, 0x2A0E18, fontCaption());
     lv_obj_set_pos(s_btn_alrt, (MW + 8) * 2, 0);
     lv_obj_add_event_cb(s_btn_alrt, onModeClick, LV_EVENT_CLICKED,
                         reinterpret_cast<void *>(static_cast<intptr_t>(ReconMode::Alert)));
 
-    // Row 2: TEST 5 + CLR + Live Pipe Status
-    lv_obj_t *btn_test = makeButton(root, "TEST 5", 104, 46, COL_GREEN, 0x0A261A, fontCaption());
-    lv_obj_set_pos(btn_test, 0, 54);
+    // Row 2: Sensor / Power Toggles (GEST | MIC WAKE | LOW PWR)
+    s_btn_gest = makeButton(root, "GEST", MW, 44, COL_AMBER, 0x221908, fontCaption());
+    lv_obj_set_pos(s_btn_gest, 0, 52);
+    lv_obj_add_event_cb(s_btn_gest, onGestToggle, LV_EVENT_CLICKED, nullptr);
+
+    s_btn_mic = makeButton(root, "MIC WAKE", MW, 44, COL_PURPLE, 0x190E28, fontCaption());
+    lv_obj_set_pos(s_btn_mic, MW + 8, 52);
+    lv_obj_add_event_cb(s_btn_mic, onMicWakeToggle, LV_EVENT_CLICKED, nullptr);
+
+    s_btn_lpwr = makeButton(root, "LOW PWR", MW, 44, COL_GREEN, 0x0A2218, fontCaption());
+    lv_obj_set_pos(s_btn_lpwr, (MW + 8) * 2, 52);
+    lv_obj_add_event_cb(s_btn_lpwr, onLowPwrToggle, LV_EVENT_CLICKED, nullptr);
+
+    // Row 3: TEST 5 + CLR + Live Pipe Status
+    lv_obj_t *btn_test = makeButton(root, "TEST 5", 104, 44, COL_GREEN, 0x0A261A, fontCaption());
+    lv_obj_set_pos(btn_test, 0, 104);
     lv_obj_add_event_cb(btn_test, onTest5Click, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t *btn_clr = makeButton(root, "CLR", 66, 46, COL_MUTED, COL_CARD_ALT, fontCaption());
-    lv_obj_set_pos(btn_clr, 112, 54);
+    lv_obj_t *btn_clr = makeButton(root, "CLR", 66, 44, COL_MUTED, COL_CARD_ALT, fontCaption());
+    lv_obj_set_pos(btn_clr, 112, 104);
     lv_obj_add_event_cb(btn_clr, onClearClick, LV_EVENT_CLICKED, nullptr);
 
-    lv_obj_t *stat_pill = makeCard(root, CONTENT_W - 186, 46, COL_BORDER);
-    lv_obj_set_pos(stat_pill, 186, 54);
+    lv_obj_t *stat_pill = makeCard(root, CONTENT_W - 186, 44, COL_BORDER);
+    lv_obj_set_pos(stat_pill, 186, 104);
     lv_obj_set_style_pad_hor(stat_pill, 8, LV_PART_MAIN);
     lv_obj_set_style_pad_ver(stat_pill, 4, LV_PART_MAIN);
     s_pipe_lbl = makeLabel(stat_pill, "BLE -- · TCP:0 · 0", fontCaption(), COL_MUTED);
     lv_obj_align(s_pipe_lbl, LV_ALIGN_CENTER, 0, 0);
 
-    // Row 3: Phone Intel Action Card (shown dynamically when phone pushes INTEL:{...})
-    s_intel_card = makeCard(root, CONTENT_W, 100, COL_AMBER);
-    lv_obj_set_pos(s_intel_card, 0, 110);
+    // Row 4: Phone Intel Action Card (shown dynamically when phone pushes INTEL:{...})
+    s_intel_card = makeCard(root, CONTENT_W, 98, COL_AMBER);
+    lv_obj_set_pos(s_intel_card, 0, 158);
     lv_obj_set_style_bg_color(s_intel_card, lv_color_hex(0x201707), LV_PART_MAIN);
     lv_obj_add_flag(s_intel_card, LV_OBJ_FLAG_HIDDEN);
 
@@ -291,19 +355,19 @@ AppScreen buildReconFeedApp(lv_obj_t *parent)
     lv_label_set_long_mode(s_intel_lbl, LV_LABEL_LONG_DOT);
     lv_obj_align(s_intel_lbl, LV_ALIGN_TOP_LEFT, 0, 0);
 
-    s_exec_btn = makeButton(s_intel_card, "EXECUTE", CONTENT_W - 102, 46, COL_AMBER, 0x332208, fontCaption());
+    s_exec_btn = makeButton(s_intel_card, "EXECUTE", CONTENT_W - 102, 44, COL_AMBER, 0x332208, fontCaption());
     lv_obj_align(s_exec_btn, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_add_event_cb(s_exec_btn, onExecIntelClick, LV_EVENT_CLICKED, nullptr);
     s_exec_lbl = lv_obj_get_child(s_exec_btn, 0);
 
-    lv_obj_t *btn_x = makeButton(s_intel_card, "X", 64, 46, COL_RED, 0x2A0E18, fontCaption());
+    lv_obj_t *btn_x = makeButton(s_intel_card, "X", 64, 44, COL_RED, 0x2A0E18, fontCaption());
     lv_obj_align(btn_x, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
     lv_obj_add_event_cb(btn_x, onDismissIntelClick, LV_EVENT_CLICKED, nullptr);
 
-    // Row 4: Scrollable Live Recon Event Feed
+    // Row 5: Scrollable Live Recon Event Feed
     s_feed_box = lv_obj_create(root);
-    lv_obj_set_pos(s_feed_box, 0, 110);
-    lv_obj_set_size(s_feed_box, CONTENT_W, BODY_H - 118);
+    lv_obj_set_pos(s_feed_box, 0, 160);
+    lv_obj_set_size(s_feed_box, CONTENT_W, BODY_H - 168);
     lv_obj_set_style_bg_opa(s_feed_box, LV_OPA_TRANSP, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_feed_box, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(s_feed_box, 2, LV_PART_MAIN);

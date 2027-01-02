@@ -3,12 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>CIPHER//OS — Bluetooth Companion Deck</title>
+  <meta name="theme-color" content="#00f0ff">
+  <link rel="manifest" href="./manifest-app.json">
+  <title>CIPHER//OS — Recon Companion App</title>
   <style>
     :root{--bg:#05080f;--card:#0c1320;--bdr:#1d2d44;--cyn:#00f0ff;--grn:#00ff88;--amb:#ffb000;--red:#ff2a55;--pur:#b86bff;--txt:#e8f4ff;--mut:#7f95b0}
     *{box-sizing:border-box;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-    body{margin:0;background:var(--bg);color:var(--txt);padding:16px;max-width:760px;margin:auto}
-    h1{color:var(--cyn);letter-spacing:2px;font-size:22px;margin:4px 0 6px;display:flex;justify-content:space-between;align-items:center}
+    body{margin:0;background:var(--bg);color:var(--txt);padding:16px;max-width:780px;margin:auto}
+    h1{color:var(--cyn);letter-spacing:2px;font-size:21px;margin:4px 0 6px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
     .badge{font-size:11px;padding:3px 9px;border-radius:99px;border:1px solid var(--amb);color:var(--amb)}
     .badge.ok{border-color:var(--grn);color:var(--grn)}
     .sub{color:var(--mut);font-size:12px;margin-bottom:14px;line-height:1.5}
@@ -26,28 +28,38 @@
     button.sec{background:#152233;color:var(--cyn);border:1px solid var(--bdr)}
     button.grn{background:#0b2b1c;color:var(--grn);border:1px solid var(--grn)}
     button.warn{background:#2d121a;color:var(--red);border:1px solid var(--red)}
+    button.sm{margin:0;padding:5px 8px;font-size:11px;border-radius:6px}
     .presets{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
     .presets button{margin:0;padding:6px 10px;font-size:11px}
     .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
     .stat{background:#080d15;border:1px solid var(--bdr);padding:10px;border-radius:8px}
     .stat .k{font-size:10px;color:var(--mut)}.stat .v{font-size:14px;color:var(--grn);margin-top:3px}
-    .ap-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:210px;overflow:auto}
-    .ap-row{display:flex;justify-content:space-between;align-items:center;background:#080d15;border:1px solid var(--bdr);padding:9px 12px;border-radius:8px;cursor:pointer;font-size:13px}
+    .ap-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:220px;overflow:auto}
+    .ap-row{display:flex;justify-content:space-between;align-items:center;background:#080d15;border:1px solid var(--bdr);padding:9px 12px;border-radius:8px;cursor:pointer;font-size:13px;gap:8px}
     .ap-row:hover{border-color:var(--cyn)}
+    .prof-tbl{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px}
+    .prof-tbl th,.prof-tbl td{text-align:left;padding:7px 6px;border-bottom:1px solid #162233;vertical-align:middle}
+    .prof-tbl th{color:var(--cyn);font-size:10px;text-transform:uppercase}
+    .pill{display:inline-block;padding:2px 6px;border-radius:4px;font-size:10px;border:1px solid var(--bdr);color:var(--cyn);margin-right:3px}
+    .pill.alrt{border-color:var(--red);color:var(--red)}
     .hidden{display:none}
     a.link{color:var(--cyn);text-decoration:none;font-size:12px}
   </style>
 </head>
 <body>
-  <h1><span>CIPHER//OS BLE DECK</span><span id="ble_badge" class="badge">DISCONNECTED</span></h1>
+  <h1><span>CIPHER//OS COMPANION</span><span id="ble_badge" class="badge">DISCONNECTED</span></h1>
   <div class="sub">
-    Configure your watch directly over <b>Bluetooth</b> from your phone or PC — <b>NO Wi-Fi switching required!</b>
-    &nbsp;|&nbsp; <a class="link" href="./index.html">← Back to Web Flasher</a>
+    Installable Phone PWA for <b>Bluetooth control</b>, <b>local IndexedDB per-hash profiles</b>, <b>Contacts/Calendar context</b>, and <b>1-line Watch Intel → Execute</b> — <b>100% local on your phone!</b>
+    &nbsp;|&nbsp; <a class="link" href="./index.html">← Web Flasher</a>
   </div>
   <div id="toast" class="toast"></div>
 
   <div class="card">
     <button id="btn_connect" class="full" onclick="connectBle()">⚡ CONNECT TO CIPHER-WATCH VIA BLUETOOTH</button>
+    <div class="presets" style="margin-top:8px">
+      <button id="btn_install" class="grn hidden" onclick="installPwa()">📲 Install Phone App (PWA)</button>
+      <span style="font-size:11px;color:var(--mut);align-self:center">Connect directly from Chrome here (do not pair from Android Bluetooth Settings).</span>
+    </div>
     <div id="lan_banner" class="hidden" style="margin-top:10px;padding:10px;background:#081c14;border:1px solid var(--grn);border-radius:8px;font-size:12px">
       Watch is on your home Wi-Fi! Open full Web Deck (OTA + CSV exports + AI chat): <a id="lan_link" class="link" style="color:var(--grn);font-weight:700" target="_blank"></a>
     </div>
@@ -114,7 +126,7 @@
         <div><label>STT API Key (blank = reuse LLM key above)</label><input id="stt_api_key" type="password" placeholder="gsk_... (free at console.groq.com/keys)"></div>
       </div>
       <div style="font-size:11px;color:var(--mut);margin-top:6px">
-        Tip: Tap <b>Groq</b> above and paste a free <code>gsk_...</code> key from <a class="link" href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> (no credit card) to unlock both <b>Voice-to-Text</b> and fast <b>Llama 3.3 70B</b> chat.
+        Tip: Tap <b>Groq</b> above and paste a free <code>gsk_...</code> key from <a class="link" href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a> (no credit card) to unlock both <b>Voice-to-Text</b> (<code>whisper-large-v3-turbo</code>) and fast <b>openai/gpt-oss-20b</b> chat.
       </div>
       <label><input type="checkbox" id="tts_enabled" style="width:auto"> Speak AI Replies on Watch Speaker</label>
       <button onclick="saveAll()">Save AI Config</button>
@@ -167,30 +179,74 @@
       <label><input type="checkbox" id="deauth_ids_alert" style="width:auto"> Deauth Flood Haptic Alert</label>
       <button onclick="saveAll()">Save All Preferences Over Bluetooth</button>
     </div>
+  </div>
 
-    <div class="card" style="border-color:var(--cyn)">
-      <h2>5. RECON EVENT PIPE &amp; PHONE INTEL CONTRACT (LIVE)</h2>
-      <div style="font-size:12px;color:var(--mut);margin-bottom:8px">
-        Watch streams hashed JSON events over BLE (and TCP port <code>8787</code>). Push 1-line Intel back to the watch and tap the watch button to receive <code>EXEC</code>!
+  <div class="card" style="border-color:var(--cyn)">
+    <h2>5. RECON PROFILE DB &amp; PHONE INTEL ENGINE (LOCAL ON PHONE)</h2>
+    <div style="font-size:12px;color:var(--mut);margin-bottom:8px">
+      Watch streams hashed JSON events over BLE (and TCP <code>:8787</code>). This phone app builds rolling per-hash profiles locally in <b>IndexedDB</b> (watch never stores profiles), cross-references local Contacts &amp; Calendar, pushes 1-line Intel back to the watch, and runs Watch <code>[EXECUTE]</code> callbacks.
+    </div>
+
+    <div class="grid" style="margin-bottom:10px">
+      <div class="stat"><div class="k">PROFILES (LOCAL DB)</div><div class="v" id="db_profiles_cnt">0</div></div>
+      <div class="stat"><div class="k">CONTACTS / CAL</div><div class="v" id="db_ctx_cnt">0 / 0</div></div>
+      <div class="stat"><div class="k">WATCH EXECS</div><div class="v" id="db_exec_cnt">0</div></div>
+    </div>
+
+    <div class="presets">
+      <button class="grn" onclick="sendCmd('RECON_TEST')">▶ Trigger 5 Test Events</button>
+      <button class="sec" onclick="sendCmd('RECON_MODE:observe')">Mode: OBSERVE</button>
+      <button class="sec" onclick="sendCmd('RECON_MODE:active')">Mode: ACTIVE</button>
+      <button class="warn" onclick="sendCmd('RECON_MODE:alert')">Mode: ALERT</button>
+    </div>
+
+    <label style="margin-top:12px">
+      <input type="checkbox" id="auto_push_intel" checked style="width:auto">
+      Auto-Push 1-Line Intel to Watch (Tagged hashes, Find My &ge; -65 dBm, or Repeat &ge; 3x &amp; &ge; -60 dBm)
+    </label>
+
+    <div class="row" style="margin-top:6px">
+      <div>
+        <label>Import Local Contacts (.vcf)</label>
+        <input type="file" id="vcf_file" accept=".vcf,text/vcard" onchange="importContextFile(this,'contact')">
       </div>
-      <div class="presets">
-        <button class="grn" onclick="sendCmd('RECON_TEST')">▶ Trigger 5 Test Events</button>
-        <button class="sec" onclick="sendCmd('RECON_MODE:observe')">Mode: OBSERVE</button>
-        <button class="sec" onclick="sendCmd('RECON_MODE:active')">Mode: ACTIVE</button>
-        <button class="warn" onclick="sendCmd('RECON_MODE:alert')">Mode: ALERT</button>
+      <div>
+        <label>Import Local Calendar (.ics)</label>
+        <input type="file" id="ics_file" accept=".ics,text/calendar" onchange="importContextFile(this,'calendar')">
       </div>
-      <div class="row" style="margin-top:8px">
-        <div><label>1-Line Intel to Push to Watch</label><input id="intel_line" value="AirPods Pro 2 match nearby (-49 dBm)"></div>
-        <div><label>Watch Button Label</label><input id="intel_btn" value="LOG + ACK"></div>
+    </div>
+    <div id="ctx_preview" style="font-size:11px;color:var(--mut);margin-top:6px">No local contacts/calendar imported yet (optional — stays 100% on your phone).</div>
+
+    <div class="row" style="margin-top:8px">
+      <div><label>Manual 1-Line Intel to Push to Watch</label><input id="intel_line" value="AirPods Pro 2 match nearby (-49 dBm)"></div>
+      <div><label>Watch Button Label</label><input id="intel_btn" value="LOG + ACK"></div>
+    </div>
+    <div class="row">
+      <div><label>Execute Command Payload</label><input id="intel_cmd" value="log_target_01"></div>
+      <div style="display:flex;align-items:flex-end"><button class="grn" style="width:100%" onclick="pushPhoneIntel()">⬆ Push Intel Card to Watch</button></div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;flex-wrap:wrap;gap:6px">
+      <label style="margin:0">Rolling Per-Hash Profiles (IndexedDB)</label>
+      <div class="presets" style="margin:0">
+        <button class="sec sm" onclick="exportReconDb()">⬇ Export JSON</button>
+        <button class="warn sm" onclick="clearReconDb()">Clear Local DB</button>
       </div>
-      <div class="row">
-        <div><label>Execute Command Payload</label><input id="intel_cmd" value="log_target_01"></div>
-        <div style="display:flex;align-items:flex-end"><button class="grn" style="width:100%" onclick="pushPhoneIntel()">⬆ Push Intel Card to Watch</button></div>
-      </div>
-      <label>Live Event &amp; EXEC Stream (Newest First)</label>
-      <div id="recon_log" class="ap-list" style="max-height:240px;font-size:11px">
-        <div style="color:var(--mut)">Waiting for EVT / EXEC frames from watch...</div>
-      </div>
+    </div>
+    <div style="overflow-x:auto;max-height:260px;overflow-y:auto">
+      <table class="prof-tbl">
+        <thead>
+          <tr><th>Hash / Tag</th><th>Types</th><th>Seen</th><th>Max dBm</th><th>Summary</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="profiles_tbody">
+          <tr><td colspan="6" style="color:var(--mut)">No hashed targets recorded yet. Connect watch &amp; tap Trigger 5 Test Events or scan.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <label>Live Event &amp; Watch EXEC Stream (Newest First)</label>
+    <div id="recon_log" class="ap-list" style="max-height:220px;font-size:11px">
+      <div style="color:var(--mut)">Waiting for EVT / EXEC frames from watch...</div>
     </div>
   </div>
 
@@ -201,7 +257,308 @@ const TX_UUID  = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
 
 const $ = id => document.getElementById(id);
 let bleDev = null, rxChar = null, txChar = null, rxBuf = '', toastTmr = null;
+let deferredPrompt = null;
+let reconDb = null;
+let ctxCache = { contacts: [], calendar: [] };
+const autoPushCooldown = new Map();
 
+// ---- PWA Service Worker & Install Prompt ----
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredPrompt = e;
+  $('btn_install').classList.remove('hidden');
+});
+async function installPwa() {
+  if (!deferredPrompt) return;
+  deferredPrompt.prompt();
+  await deferredPrompt.userChoice;
+  deferredPrompt = null;
+  $('btn_install').classList.add('hidden');
+}
+
+// ---- Local IndexedDB (cipher_recon_v1) ----
+function openReconDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('cipher_recon_v1', 1);
+    req.onupgradeneeded = ev => {
+      const db = ev.target.result;
+      if (!db.objectStoreNames.contains('profiles')) db.createObjectStore('profiles', { keyPath: 'hash' });
+      if (!db.objectStoreNames.contains('context')) db.createObjectStore('context', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('executions')) db.createObjectStore('executions', { keyPath: 'id', autoIncrement: true });
+    };
+    req.onsuccess = () => { reconDb = req.result; resolve(reconDb); };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbAll(store) {
+  return new Promise((resolve, reject) => {
+    if (!reconDb) return resolve([]);
+    const req = reconDb.transaction(store, 'readonly').objectStore(store).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbGet(store, key) {
+  return new Promise((resolve, reject) => {
+    if (!reconDb) return resolve(null);
+    const req = reconDb.transaction(store, 'readonly').objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbPut(store, val) {
+  return new Promise((resolve, reject) => {
+    if (!reconDb) return resolve();
+    const tx = reconDb.transaction(store, 'readwrite');
+    tx.objectStore(store).put(val);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function idbClear(store) {
+  return new Promise((resolve, reject) => {
+    if (!reconDb) return resolve();
+    const tx = reconDb.transaction(store, 'readwrite');
+    tx.objectStore(store).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function summarizePayload(ev) {
+  const p = ev.payload || {};
+  if (ev.type === 'ble-apple') {
+    return [p.model || p.apple_type || 'Apple', p.on_call ? 'ON CALL' : '', p.airdrop ? 'AirDrop' : ''].filter(Boolean).join(' · ');
+  }
+  if (ev.type === 'ble-findmy') return p.state ? ('Find My (' + p.state + ')') : 'Apple Find My Beacon';
+  if (ev.type === 'wifi-beacon' || ev.type === 'wifi-probe') {
+    return [p.ssid || '<hidden>', p.vendor || '', p.ch ? ('CH' + p.ch) : ''].filter(Boolean).join(' · ');
+  }
+  if (ev.type === 'gesture') return 'IMU Gesture: ' + (p.gesture || p.action || 'trigger');
+  if (ev.type === 'keyword') return 'Mic Wake: ' + (p.keyword || 'phrase');
+  if (ev.type === 'cell-lte' || ev.type === 'cell-5g') return [p.band, p.pci ? ('PCI ' + p.pci) : '', p.snr ? (p.snr + 'dB') : ''].filter(Boolean).join(' ');
+  return JSON.stringify(p).slice(0, 60);
+}
+
+function findContextHint(profile) {
+  const now = new Date();
+  const ymd = now.toISOString().slice(0, 10).replace(/-/g, '');
+  const hay = ((profile.tag || '') + ' ' + (profile.summary || '')).toLowerCase();
+  for (const c of ctxCache.contacts) {
+    if (c.label && c.label.length >= 3 && hay.includes(c.label.toLowerCase())) {
+      return 'Contact:' + c.label;
+    }
+  }
+  for (const cal of ctxCache.calendar) {
+    if (cal.date && cal.date.startsWith(ymd)) {
+      return 'Cal:' + cal.label.slice(0, 18);
+    }
+  }
+  return '';
+}
+
+async function processReconEvent(ev) {
+  if (!ev || !ev.hash) return;
+  const now = Date.now();
+  let prof = await idbGet('profiles', ev.hash);
+  const rssi = typeof ev.rssi === 'number' ? ev.rssi : -100;
+  const summary = summarizePayload(ev);
+  if (!prof) {
+    prof = {
+      hash: ev.hash,
+      first_seen: now,
+      last_seen: now,
+      sightings: 1,
+      types: [ev.type || 'unknown'],
+      avg_rssi: rssi,
+      max_rssi: rssi,
+      summary,
+      tag: '',
+      auto_alert: false,
+      auto_cmd: 'ack_' + ev.hash.slice(0, 8)
+    };
+  } else {
+    prof.last_seen = now;
+    prof.sightings += 1;
+    if (ev.type && !prof.types.includes(ev.type)) prof.types.push(ev.type);
+    prof.avg_rssi = Math.round(((prof.avg_rssi * (prof.sightings - 1)) + rssi) / prof.sightings);
+    if (rssi > prof.max_rssi) prof.max_rssi = rssi;
+    if (summary) prof.summary = summary;
+  }
+  await idbPut('profiles', prof);
+  await refreshProfileTable();
+
+  // Auto-Push Intel Engine -> Watch 1-line overlay + [EXECUTE] button
+  if ($('auto_push_intel') && $('auto_push_intel').checked && rxChar) {
+    const isTagged = !!(prof.tag || prof.auto_alert);
+    const isCloseFindMy = (ev.type === 'ble-findmy' && rssi >= -65);
+    const isRepeatClose = (prof.sightings >= 3 && rssi >= -60 && ev.type !== 'gesture' && ev.type !== 'keyword');
+    if (isTagged || isCloseFindMy || isRepeatClose) {
+      const lastPush = autoPushCooldown.get(prof.hash) || 0;
+      if (now - lastPush > 30000) {
+        autoPushCooldown.set(prof.hash, now);
+        const hint = findContextHint(prof);
+        const who = prof.tag || prof.summary || prof.hash.slice(0, 10);
+        const line = `${who} (${rssi}dBm, ${prof.sightings}x)${hint ? ' [' + hint + ']' : ''}`.slice(0, 96);
+        const intel = {
+          line,
+          btn: prof.tag ? 'LOG MATCH' : 'ACK + LOG',
+          cmd: prof.auto_cmd || ('ack_' + prof.hash.slice(0, 8)),
+          alert: true
+        };
+        await sendCmd('INTEL:' + JSON.stringify(intel));
+        appendReconLog('AUTO-INTEL → WATCH', line, 'var(--amb)');
+      }
+    }
+  }
+}
+
+async function refreshContextCache() {
+  const all = await idbAll('context');
+  ctxCache.contacts = all.filter(x => x.kind === 'contact');
+  ctxCache.calendar = all.filter(x => x.kind === 'calendar');
+  $('db_ctx_cnt').textContent = `${ctxCache.contacts.length} / ${ctxCache.calendar.length}`;
+  if (all.length) {
+    const sample = all.slice(0, 4).map(x => `${x.kind === 'contact' ? '👤' : '📅'} ${x.label}`).join(' · ');
+    $('ctx_preview').textContent = `Loaded locally: ${sample}${all.length > 4 ? ` (+${all.length - 4} more)` : ''}`;
+  } else {
+    $('ctx_preview').textContent = 'No local contacts/calendar imported yet (optional — stays 100% on your phone).';
+  }
+}
+
+async function importContextFile(input, kind) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const text = await file.text();
+  let count = 0;
+  if (kind === 'contact') {
+    const matches = text.match(/^FN[^:]*:(.+)$/gm) || [];
+    for (const m of matches) {
+      const name = m.replace(/^FN[^:]*:/, '').trim();
+      if (!name) continue;
+      await idbPut('context', { id: 'c_' + name.toLowerCase(), kind: 'contact', label: name, date: '' });
+      count++;
+    }
+  } else {
+    const blocks = text.split(/BEGIN:VEVENT/i).slice(1);
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      const sm = b.match(/SUMMARY[^:]*:([^\r\n]+)/i);
+      const dm = b.match(/DTSTART[^:]*:(\d{8})/i);
+      if (sm) {
+        const label = sm[1].trim();
+        const date = dm ? dm[1] : '';
+        await idbPut('context', { id: 'cal_' + date + '_' + i, kind: 'calendar', label, date });
+        count++;
+      }
+    }
+  }
+  input.value = '';
+  await refreshContextCache();
+  toast(`Imported ${count} local ${kind === 'contact' ? 'contacts' : 'calendar events'} into phone IndexedDB!`);
+}
+
+async function refreshProfileTable() {
+  const profiles = await idbAll('profiles');
+  const execs = await idbAll('executions');
+  $('db_profiles_cnt').textContent = profiles.length;
+  $('db_exec_cnt').textContent = execs.length;
+  profiles.sort((a, b) => (b.last_seen || 0) - (a.last_seen || 0));
+  const tbody = $('profiles_tbody');
+  if (!profiles.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="color:var(--mut)">No hashed targets recorded yet. Connect watch &amp; tap Trigger 5 Test Events or scan.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = profiles.slice(0, 60).map(p => {
+    const hShort = esc(p.hash.slice(0, 10));
+    const tagHtml = p.tag ? `<div style="color:var(--grn);font-weight:700">${esc(p.tag)}</div>` : '';
+    const typesHtml = (p.types || []).map(t => `<span class="pill${p.auto_alert ? ' alrt' : ''}">${esc(t)}</span>`).join('');
+    return `<tr>
+      <td><code>${hShort}</code>${tagHtml}</td>
+      <td>${typesHtml}</td>
+      <td>${p.sightings}x</td>
+      <td>${p.max_rssi}</td>
+      <td>${esc(p.summary || '')}</td>
+      <td style="white-space:nowrap">
+        <button class="sec sm" onclick="tagProfile('${esc(p.hash)}')">Tag</button>
+        <button class="${p.auto_alert ? 'warn' : 'sec'} sm" onclick="toggleAlertProfile('${esc(p.hash)}')">${p.auto_alert ? 'Alert ON' : 'Alert'}</button>
+        <button class="grn sm" onclick="pushProfileIntel('${esc(p.hash)}')">Push</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function tagProfile(hash) {
+  const p = await idbGet('profiles', hash);
+  if (!p) return;
+  const val = prompt('Label / Contact name for hash ' + hash.slice(0, 10) + ':', p.tag || '');
+  if (val === null) return;
+  p.tag = val.trim();
+  if (p.tag) p.auto_alert = true;
+  await idbPut('profiles', p);
+  await refreshProfileTable();
+  toast(p.tag ? `Tagged ${hash.slice(0, 8)} as "${p.tag}" (Auto-Alert ON)` : 'Tag cleared');
+}
+
+async function toggleAlertProfile(hash) {
+  const p = await idbGet('profiles', hash);
+  if (!p) return;
+  p.auto_alert = !p.auto_alert;
+  await idbPut('profiles', p);
+  await refreshProfileTable();
+}
+
+async function pushProfileIntel(hash) {
+  const p = await idbGet('profiles', hash);
+  if (!p) return;
+  const hint = findContextHint(p);
+  const line = `${p.tag || p.summary || hash.slice(0, 10)} (${p.max_rssi}dBm, ${p.sightings}x)${hint ? ' [' + hint + ']' : ''}`.slice(0, 96);
+  await sendCmd('INTEL:' + JSON.stringify({
+    line,
+    btn: 'LOG + ACK',
+    cmd: 'exec_' + hash.slice(0, 8),
+    alert: true
+  }));
+  toast('Pushed profile Intel card to watch!');
+}
+
+async function exportReconDb() {
+  const payload = {
+    exported_at: new Date().toISOString(),
+    profiles: await idbAll('profiles'),
+    context: await idbAll('context'),
+    executions: await idbAll('executions')
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'cipher-recon-profiles-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.click();
+  toast('Exported local IndexedDB profiles JSON!');
+}
+
+async function clearReconDb() {
+  if (!confirm('Clear all locally stored profiles, imported context, and watch execution logs on this phone?')) return;
+  await idbClear('profiles');
+  await idbClear('context');
+  await idbClear('executions');
+  await refreshContextCache();
+  await refreshProfileTable();
+  toast('Local Recon DB cleared');
+}
+
+// ---- UI & BLE Transport ----
 function toast(msg, isErr=false){
   const el = $('toast');
   el.textContent = msg;
@@ -238,6 +595,7 @@ async function connectBle(){
     bleDev.addEventListener('gattserverdisconnected', () => {
       $('ble_badge').textContent = 'DISCONNECTED';
       $('ble_badge').className = 'badge';
+      rxChar = null; txChar = null;
       toast('Bluetooth disconnected', true);
     });
     const srv = await bleDev.gatt.connect();
@@ -318,7 +676,7 @@ function handleLine(line){
     try {
       const aps = JSON.parse(line.slice(5));
       $('ap_list').innerHTML = aps.length ? aps.map(a =>
-        `<div class="ap-row" onclick="pickSsid('${a.ssid.replace(/'/g,"\\'")}')"><b>${a.ssid}</b><span style="color:var(--mut)">CH${a.ch} · ${a.rssi} dBm · ${a.auth}</span></div>`
+        `<div class="ap-row" onclick="pickSsid('${a.ssid.replace(/'/g,"\\'")}')"><b>${esc(a.ssid)}</b><span style="color:var(--mut)">CH${a.ch} · ${a.rssi} dBm · ${a.auth}</span></div>`
       ).join('') : '<div style="color:var(--mut);font-size:12px">No networks found.</div>';
       toast('Found ' + aps.length + ' Wi-Fi networks!');
     } catch(e) {}
@@ -330,10 +688,15 @@ function handleLine(line){
     const r = JSON.parse(line.slice(8));
     toast('Webhook Test: ' + r.status, !r.ok);
   } else if (line.startsWith('EVT:')) {
-    appendReconLog('EVT', line.slice(4), 'var(--cyn)');
+    const raw = line.slice(4);
+    appendReconLog('EVT', raw, 'var(--cyn)');
+    try { processReconEvent(JSON.parse(raw)); } catch(e) {}
   } else if (line.startsWith('EXEC:')) {
-    appendReconLog('EXEC FROM WATCH', line.slice(5), 'var(--grn)');
-    toast('WATCH EXECUTED: ' + line.slice(5));
+    const raw = line.slice(5);
+    appendReconLog('EXEC FROM WATCH', raw, 'var(--grn)');
+    if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+    idbPut('executions', { ts: Date.now(), payload: raw }).then(refreshProfileTable).catch(() => {});
+    toast('⚡ WATCH EXECUTED: ' + raw);
   } else if (line.startsWith('INTEL_ACK:')) {
     toast('Intel card delivered to watch!');
   } else if (line.startsWith('MODE_ACK:')) {
@@ -349,9 +712,9 @@ function appendReconLog(tag, jsonText, col){
   row.className = 'ap-row';
   row.style.display = 'block';
   row.style.borderColor = col;
-  row.innerHTML = `<b style="color:${col}">[${tag}]</b> <span style="word-break:break-all">${jsonText}</span>`;
+  row.innerHTML = `<b style="color:${col}">[${esc(tag)}]</b> <span style="word-break:break-all">${esc(jsonText)}</span>`;
   box.prepend(row);
-  while (box.children.length > 30) box.removeChild(box.lastChild);
+  while (box.children.length > 40) box.removeChild(box.lastChild);
 }
 
 async function pushPhoneIntel(){
@@ -390,6 +753,8 @@ async function saveAll(){
   toast('Syncing settings over Bluetooth...');
   await sendCmd('SET_CFG:' + JSON.stringify(body));
 }
+
+openReconDb().then(() => { refreshContextCache(); refreshProfileTable(); }).catch(() => {});
 </script>
 </body>
 </html>

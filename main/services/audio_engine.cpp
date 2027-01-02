@@ -15,6 +15,8 @@
 #include "freertos/task.h"
 
 #include "media_io.h"
+#include "hal/board_hal.hpp"
+#include "services/recon_pipe.hpp"
 
 namespace cipher {
 
@@ -96,7 +98,7 @@ void fftRadix2(float *re, float *im, int n)
     }
 }
 
-enum class CaptureMode { None, Spectrum, FileRec, VoiceBuf };
+enum class CaptureMode { None, Spectrum, FileRec, VoiceBuf, KeywordSpotter };
 
 SemaphoreHandle_t s_mux = nullptr;
 SemaphoreHandle_t s_codec_mux = nullptr;
@@ -304,6 +306,30 @@ SpectrumSnapshot AudioEngine::getSpectrum() const
     SpectrumSnapshot copy = s_spec;
     xSemaphoreGive(s_mux);
     return copy;
+}
+
+esp_err_t AudioEngine::setKeywordSpotterEnabled(bool enable)
+{
+    if (!s_ready.load() || !s_cap_task || !s_cap_start_sem) return ESP_ERR_INVALID_STATE;
+    if (enable) {
+        if (s_mode.load() == CaptureMode::KeywordSpotter) return ESP_OK;
+        stopExistingWorker();
+        s_mode.store(CaptureMode::KeywordSpotter);
+        s_cap_active.store(true);
+        xSemaphoreGive(s_cap_start_sem);
+        ESP_LOGI(TAG, "ES7210 Wake-Keyword Spotter armed (zero disk recording)");
+    } else {
+        if (s_mode.load() == CaptureMode::KeywordSpotter) {
+            stopExistingWorker();
+            ESP_LOGI(TAG, "ES7210 Wake-Keyword Spotter disarmed");
+        }
+    }
+    return ESP_OK;
+}
+
+bool AudioEngine::isKeywordSpotterEnabled() const
+{
+    return (s_mode.load() == CaptureMode::KeywordSpotter && s_cap_active.load());
 }
 
 esp_err_t AudioEngine::startRecordingToFile(const std::string &path)
@@ -533,6 +559,59 @@ void AudioEngine::captureWorkerLoop()
             }
             s_voice_samples.store(idx);
             if (idx >= MAX_VOICE_SAMPLES) break;
+        } else if (mode == CaptureMode::KeywordSpotter) {
+            // Wake-word-only voice cadence trigger (zero audio stored to flash/SD!)
+            static float s_noise_floor = 0.015f;
+            static bool s_in_syllable = false;
+            static int s_syl_frames = 0;
+            static int s_syl_count = 0;
+            static int64_t s_last_syl_us = 0;
+            static int64_t s_kw_cool_us = 0;
+
+            int zc = 0;
+            for (int i = 1; i < FFT_N; ++i) {
+                if ((mono_frame[i - 1] >= 0 && mono_frame[i] < 0) ||
+                    (mono_frame[i - 1] < 0 && mono_frame[i] >= 0)) {
+                    ++zc;
+                }
+            }
+            float zcr = static_cast<float>(zc) / static_cast<float>(FFT_N);
+            int64_t now_us = esp_timer_get_time();
+
+            if (!s_in_syllable) {
+                s_noise_floor = 0.985f * s_noise_floor + 0.015f * std::min(rms, 0.08f);
+            }
+            float thresh = std::max(0.055f, s_noise_floor * 3.8f);
+            bool voice_like = (rms > thresh && zcr >= 0.025f && zcr <= 0.28f);
+
+            if (voice_like) {
+                s_in_syllable = true;
+                s_syl_frames++;
+            } else if (s_in_syllable) {
+                s_in_syllable = false;
+                if (s_syl_frames >= 5 && s_syl_frames <= 45 && now_us > s_kw_cool_us) {
+                    if ((now_us - s_last_syl_us) < 1100000LL) {
+                        s_syl_count++;
+                        if (s_syl_count >= 2) {
+                            s_syl_count = 0;
+                            s_kw_cool_us = now_us + 3500000LL;
+                            float snr_db = 20.0f * std::log10((rms + 1e-5f) / (s_noise_floor + 1e-5f));
+                            char pjson[96];
+                            std::snprintf(pjson, sizeof(pjson),
+                                          "{\"keyword\":\"wake_trigger\",\"snr_db\":%.1f,\"rec\":false}",
+                                          snr_db);
+                            ReconPipe::instance().pushEvent(
+                                ReconEventType::Keyword, "MIC_WAKE_ES7210", pjson,
+                                "Mic Wake-Word Trigger", static_cast<int>(db), 0.90f);
+                            BoardHal::instance().haptic(HapticPattern::DoubleClick);
+                        }
+                    } else {
+                        s_syl_count = 1;
+                    }
+                    s_last_syl_us = now_us;
+                }
+                s_syl_frames = 0;
+            }
         }
     }
 
