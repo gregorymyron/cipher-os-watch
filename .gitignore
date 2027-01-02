@@ -4,3 +4,4 @@ components/gen_bmgr_codes/
 sdkconfig
 sdkconfig.old
 dependencies.lock
+__pycache__/
