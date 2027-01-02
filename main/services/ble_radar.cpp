@@ -33,6 +33,8 @@
 #include "services/recon_pipe.hpp"
 #include "services/wifi_recon.hpp"
 
+extern "C" void ble_store_config_init(void);
+
 namespace cipher {
 
 namespace {
@@ -49,6 +51,7 @@ std::atomic<bool> s_scanning{false};
 std::atomic<bool> s_continuous_scan{false};
 std::atomic<bool> s_hid_adv{false};
 std::atomic<uint16_t> s_conn_handle{BLE_HS_CONN_HANDLE_NONE};
+std::atomic<bool> s_cfg_subscribed{false};
 uint8_t s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
 
 // GATT characteristic value handles for HOGP + Config Console
@@ -745,6 +748,7 @@ int gapEventCb(struct ble_gap_event *event, void *)
         case BLE_GAP_EVENT_CONNECT:
             if (event->connect.status == 0) {
                 s_conn_handle.store(event->connect.conn_handle);
+                s_cfg_subscribed.store(false);
                 s_hid_adv.store(false);
                 if (s_cfg_mux) {
                     xSemaphoreTake(s_cfg_mux, portMAX_DELAY);
@@ -760,24 +764,34 @@ int gapEventCb(struct ble_gap_event *event, void *)
 
         case BLE_GAP_EVENT_DISCONNECT:
             s_conn_handle.store(BLE_HS_CONN_HANDLE_NONE);
-            ESP_LOGI(TAG, "BLE client disconnected — resuming ADV");
+            s_cfg_subscribed.store(false);
+            ESP_LOGI(TAG, "BLE client disconnected (reason=%d) — resuming ADV", event->disconnect.reason);
             startHidAdvInternal();
+            return 0;
+
+        case BLE_GAP_EVENT_ENC_CHANGE:
+            ESP_LOGI(TAG, "BLE encryption changed (status=%d)", event->enc_change.status);
+            return 0;
+
+        case BLE_GAP_EVENT_REPEAT_PAIRING: {
+            struct ble_gap_conn_desc desc;
+            if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+                ble_store_util_delete_peer(&desc.peer_id_addr);
+            }
+            ESP_LOGI(TAG, "BLE repeat pairing -> cleared stale bond & retrying");
+            return BLE_GAP_REPEAT_PAIRING_RETRY;
+        }
+
+        case BLE_GAP_EVENT_SUBSCRIBE:
+            if (event->subscribe.attr_handle == s_cfg_tx_handle) {
+                s_cfg_subscribed.store(event->subscribe.cur_notify != 0);
+                ESP_LOGI(TAG, "BLE Config TX subscribed=%d", event->subscribe.cur_notify);
+            }
             return 0;
 
         case BLE_GAP_EVENT_MTU:
             ESP_LOGI(TAG, "BLE MTU updated: %u", event->mtu.value);
             return 0;
-
-        case BLE_GAP_EVENT_ENC_CHANGE:
-            ESP_LOGI(TAG, "BLE encryption status=%d", event->enc_change.status);
-            return 0;
-
-        case BLE_GAP_EVENT_REPEAT_PAIRING: {
-            struct ble_gap_conn_desc desc;
-            ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc);
-            ble_store_util_delete_peer(&desc.peer_id_addr);
-            return BLE_GAP_REPEAT_PAIRING_RETRY;
-        }
 
         default:
             return 0;
@@ -943,12 +957,15 @@ esp_err_t BleRadar::init()
 
     ble_hs_cfg.sync_cb = onBleSync;
     ble_hs_cfg.reset_cb = onBleReset;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
     ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_mitm = 0;
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+
+    ble_store_config_init();
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
@@ -1215,7 +1232,9 @@ std::string BleRadar::getTelemetrySummary() const
 
 bool BleRadar::isConfigSubscribed() const
 {
-    return (s_conn_handle.load() != BLE_HS_CONN_HANDLE_NONE && s_cfg_tx_handle != 0);
+    return (s_conn_handle.load() != BLE_HS_CONN_HANDLE_NONE &&
+            s_cfg_tx_handle != 0 &&
+            s_cfg_subscribed.load());
 }
 
 void BleRadar::sendConfigLine(const std::string &line)
